@@ -116,15 +116,19 @@ export class Tracker {
     this.w = w; this.h = h;
     const n = w * h;
     this.ch = [0, 1].map(() => ({
-      cur: new Float32Array(n), bg: new Float32Array(n), last: new Float32Array(n),
-      lo: new Float32Array(n), hi: new Float32Array(n), tmp: new Float32Array(n),
-      tmp2: new Float32Array(n),
+      cur: new Float32Array(n), bg: new Float32Array(n), last: new Float32Array(n), tmp: new Float32Array(n),
     }));
     this.still = new Uint8Array(n);
     this.mask = new Uint8Array(n);
     this.clean = new Uint8Array(n);
     this.fat = new Uint8Array(n);
     this.stack = new Int32Array(n);
+    this.count = {}; // pixels compared by cost(), for each step
+    for (const step of [4, 7]) {
+      let k = 0;
+      for (let y = SEARCH + 3; y < h - SEARCH - 3; y += step) for (let x = SEARCH + 3 + (y % step); x < w - SEARCH - 3; x += step) k++;
+      this.count[step] = k;
+    }
     this.reset();
   }
 
@@ -170,16 +174,18 @@ export class Tracker {
   }
 
   // Camera movement: find the shift that best lines this frame up with the background.
-  cost(ox, oy, step) {
-    const { w, h } = this, { cur, bg } = this.ch[0];
-    let sum = 0, k = 0;
+  // Stops early, with Infinity, once the average is certain to end up above `limit`.
+  cost(ox, oy, step, limit = Infinity) {
+    const { w, h } = this, { cur, bg } = this.ch[0], k = this.count[step], stop = limit * k;
+    let sum = 0;
     const m = SEARCH + 3;
     for (let y = m; y < h - m; y += step) {
       const a = y * w, b = (y + oy) * w + ox;
       for (let x = m + (y % step); x < w - m; x += step) {
         const d = Math.abs(cur[a + x] - bg[b + x]);
-        sum += d < 40 ? d : 40; k++;
+        sum += d < 40 ? d : 40;
       }
+      if (sum > stop) return Infinity;
     }
     return sum / k;
   }
@@ -189,7 +195,7 @@ export class Tracker {
     const still = best;
     for (let oy = -SEARCH; oy <= SEARCH; oy += 3)
       for (let ox = -SEARCH; ox <= SEARCH; ox += 3) {
-        const c = this.cost(ox, oy, 7) + 0.02 * Math.hypot(ox, oy);
+        const c = this.cost(ox, oy, 7, best) + 0.02 * Math.hypot(ox, oy);
         if (c < best) { best = c; bx = ox; by = oy; }
       }
     // A flat scene gives no reliable shift: only believe a clear improvement.
@@ -197,7 +203,7 @@ export class Tracker {
     let fx = bx, fy = by, fine = Infinity;
     for (let oy = by - 2; oy <= by + 2; oy++)
       for (let ox = bx - 2; ox <= bx + 2; ox++) {
-        const c = this.cost(ox, oy, 4) + (ox || oy ? 0.1 : 0);
+        const c = this.cost(ox, oy, 4, fine) + (ox || oy ? 0.1 : 0);
         if (c < fine) { fine = c; fx = ox; fy = oy; }
       }
     const c0 = this.cost(fx, fy, 4);
@@ -214,15 +220,15 @@ export class Tracker {
 
   shift(ox, oy) {
     const { w, h } = this;
+    const x0 = Math.max(0, -ox), x1 = Math.min(w, w - ox);
     const move = (src, dst, fill) => {
-      for (let y = 0, i = 0; y < h; y++)
-        for (let x = 0; x < w; x++, i++) {
-          const sx = x + ox, sy = y + oy;
-          dst[i] = sx >= 0 && sx < w && sy >= 0 && sy < h ? src[sy * w + sx] : fill ? fill[i] : 0;
-        }
+      if (fill) dst.set(fill); else dst.fill(0);
+      for (let y = Math.max(0, -oy); y < Math.min(h, h - oy); y++)
+        dst.set(src.subarray((y + oy) * w + x0 + ox, (y + oy) * w + x1 + ox), y * w + x0);
       src.set(dst);
     };
-    for (const c of this.ch) { move(c.bg, c.tmp, c.cur); move(c.last, c.tmp, c.cur); }
+    const [Y, C] = this.ch;
+    move(Y.bg, Y.tmp, Y.cur); move(C.bg, C.tmp, C.cur); move(Y.last, Y.tmp, Y.cur);
     move(this.still, this.fat, null);
   }
 
@@ -231,20 +237,16 @@ export class Tracker {
     const { w, h, mask, clean } = this, n = w * h;
     const thr = Math.max(12, 8 + 2 * cost);
     mask.fill(0);
-    for (const c of this.ch) {
-      const { bg, lo, hi, tmp, tmp2, cur } = c;
-      for (let y = 0, i = 0; y < h; y++)
-        for (let x = 0; x < w; x++, i++) {
-          const a = x ? bg[i - 1] : bg[i], b = bg[i], d = x < w - 1 ? bg[i + 1] : bg[i];
-          tmp[i] = Math.min(a, b, d); tmp2[i] = Math.max(a, b, d);
-        }
+    for (const { bg, cur } of this.ch)
       for (let i = 0; i < n; i++) {
-        const u = i >= w ? i - w : i, d = i < n - w ? i + w : i;
-        lo[i] = Math.min(tmp[u], tmp[i], tmp[d]);
-        hi[i] = Math.max(tmp2[u], tmp2[i], tmp2[d]);
-        if (cur[i] < lo[i] - thr || cur[i] > hi[i] + thr) mask[i] = 1;
+        const q = cur[i], b = bg[i];
+        // Nearly every pixel matches its own background. Only the rest need their neighbours checked.
+        if (q >= b - thr && q <= b + thr) continue;
+        const x = i % w, l = x ? 1 : 0, r = x < w - 1 ? 1 : 0, u = i >= w ? i - w : i, d = i < n - w ? i + w : i;
+        const lo = Math.min(bg[u - l], bg[u], bg[u + r], bg[i - l], b, bg[i + r], bg[d - l], bg[d], bg[d + r]);
+        const hi = Math.max(bg[u - l], bg[u], bg[u + r], bg[i - l], b, bg[i + r], bg[d - l], bg[d], bg[d + r]);
+        if (q < lo - thr || q > hi + thr) mask[i] = 1;
       }
-    }
     clean.fill(0);
     for (let y = 1; y < h - 1; y++)
       for (let x = 1; x < w - 1; x++) {

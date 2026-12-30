@@ -65,6 +65,14 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .running #go { background: var(--white); color: var(--ink); }
 .timing #go { background: var(--white); color: var(--ink); }
 #inline-log { display: none; }
+/* While measuring, the picture gets the room. */
+@media (orientation: portrait) {
+  .running #panel { padding-top: 14px; }
+  .running #speed { font-size: clamp(84px, 24vw, 170px); }
+  .running .tape { height: 12px; margin-top: 10px; }
+  .running #note { margin: 6px 0 0; }
+  .running #go { width: 68px; height: 68px; font-size: 17px; }
+}
 
 .stepper { display: flex; align-items: center; gap: 4px; }
 .stepper > span { margin-right: auto; font-weight: 600; }
@@ -110,7 +118,7 @@ dialog h2 { font-size: 24px; font-weight: 800; line-height: 1.15; margin-bottom:
   .side { font-size: 36px; } .tape { height: 26px; }
   #controls small { font-size: 16px; } #what, #open-log { font-size: 24px; }
 }
-@media (min-width: 700px) and (orientation: portrait) { #speed { font-size: 260px; } #zoom { bottom: 60px; } }
+@media (min-width: 700px) and (orientation: portrait) { body:not(.running) #speed { font-size: 260px; } #zoom { bottom: 60px; } }
 @media (min-width: 640px) and (orientation: landscape) {
   main { flex-direction: row; }
   #stage { flex: 1.55; }

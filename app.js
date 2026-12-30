@@ -1,6 +1,7 @@
 import { Tracker, estimate, summarize } from './tracker.js';
 import { Lock } from './lock.js';
 import { DemoScene } from './demo.js';
+import { findWide, focalOf, squareUp } from './lens.js';
 
 const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
 const on = (el, yes) => el.setAttribute('aria-pressed', !!yes);
@@ -9,16 +10,17 @@ const UNITS = {
   mph: { k: 2.236936, len: 'ft', m: FT }, 'km/h': { k: 3.6, len: 'm', m: 1 }, 'm/s': { k: 1, len: 'm', m: 1 },
 };
 // Typical real size in metres, how much it varies (one standard deviation, as a
-// fraction), which side it describes, and the top of the speed scale in m/s.
+// fraction), which side it describes, the top of the speed scale in m/s, and how
+// deep it is compared with its length.
 const KINDS = {
-  Car: { size: 4.6, sizeErr: 0.06, dim: 'along', max: 45 },
-  Truck: { size: 6.2, sizeErr: 0.2, dim: 'along', max: 45 },
-  Bus: { size: 11.8, sizeErr: 0.08, dim: 'along', max: 45 },
-  Motorbike: { size: 2.1, sizeErr: 0.06, dim: 'along', max: 45 },
-  Bike: { size: 1.75, sizeErr: 0.04, dim: 'along', max: 18 },
+  Car: { size: 4.6, sizeErr: 0.06, dim: 'along', max: 45, depth: 0.32 },
+  Truck: { size: 6.2, sizeErr: 0.2, dim: 'along', max: 45, depth: 0.3 },
+  Bus: { size: 11.8, sizeErr: 0.08, dim: 'along', max: 45, depth: 0.2 },
+  Motorbike: { size: 2.1, sizeErr: 0.06, dim: 'along', max: 45, depth: 0.2 },
+  Bike: { size: 1.75, sizeErr: 0.04, dim: 'along', max: 18, depth: 0.15 },
   Person: { size: 1.7, sizeErr: 0.05, dim: 'height', max: 12 },
-  Dog: { size: 0.9, sizeErr: 0.25, dim: 'along', max: 18 },
-  Horse: { size: 2.4, sizeErr: 0.08, dim: 'along', max: 22 },
+  Dog: { size: 0.9, sizeErr: 0.25, dim: 'along', max: 18, depth: 0.2 },
+  Horse: { size: 2.4, sizeErr: 0.08, dim: 'along', max: 22, depth: 0.2 },
   Ball: { size: 0.22, sizeErr: 0.3, dim: 'across', max: 45 },
   Plane: { size: 37, sizeErr: 0.25, dim: 'along', max: 280 },
   Boat: { size: 7, sizeErr: 0.35, dim: 'along', max: 30 },
@@ -223,7 +225,12 @@ function read(tr, samples, measure = estimate) {
     if (m.dim === 'height' && q > 0.7 && q < 0.9) m.scale = q;
     else if (q < 0.85) m.sizeErr = Math.hypot(m.sizeErr, Math.min(0.15, (1 - q) / 2));
   }
-  const r = measure(samples, { ...m, focal: 0.8 * Math.max(small.width, small.height) * zoom });
+  const focal = lastCrop ? (focalOf(...sourceSize(), lens) * small.width) / lastCrop[2] : 0;
+  if (m.dim === 'along' && flat && !demo) {
+    const q = squareUp(samples, { depth: m.depth, focal, middle: small.width / 2 });
+    samples = q.samples; m.sizeErr = Math.hypot(m.sizeErr, q.doubt);
+  }
+  const r = measure(samples, { ...m, focal });
   return r && { ...r, kind, sure, max: m.max };
 }
 
@@ -231,7 +238,11 @@ function read(tr, samples, measure = estimate) {
 const view = $('#view'), vg = view.getContext('2d'), video = $('#video');
 const small = document.createElement('canvas'), sg = small.getContext('2d', { willReadFrequently: true });
 let source = null, demo = null, tracker = null, zoom = 1, session = 0, wake = null, startedAt = 0;
-let detail = 400, load = 0, lastT = -1e9;
+let dots = 1; // canvas pixels per screen pixel
+let slower = 0, load = 0, lastT = -1e9;
+// `lens` is what the camera itself is giving: 1, or about 0.5 through the ultra-wide lens.
+let lens = 1, wide = null, wanted = 0.5, switching = false;
+const sourceSize = () => (demo ? [demo.width, demo.height] : [video.videoWidth, video.videoHeight]);
 let lock = null, lockedAt = 0, rezoom = null, lastBlobs = [], lastCrop = null;
 
 function layout() {
@@ -239,7 +250,9 @@ function layout() {
   if (!r.width || !r.height) return;
   const d = Math.min(2, devicePixelRatio || 1);
   view.width = Math.round(r.width * d); view.height = Math.round(r.height * d);
-  const k = detail / Math.max(r.width, r.height);
+  dots = view.width / r.width;
+  // Everything is smaller in the wide view, so look at it in more detail.
+  const k = ((lens < 1 ? 540 : 400) - slower) / Math.max(r.width, r.height);
   const w = Math.max(100, Math.round(r.width * k)), h = Math.max(100, Math.round(r.height * k));
   if (!tracker || w !== small.width || h !== small.height) { small.width = w; small.height = h; tracker = new Tracker(w, h); setLock(null); }
 }
@@ -250,7 +263,8 @@ function crop(sw, sh) {
   const a = view.width / view.height;
   let w = sw, h = sw / a;
   if (h > sh) { h = sh; w = sh * a; }
-  w /= zoom; h /= zoom;
+  const z = Math.max(1, zoom / lens);
+  w /= z; h /= z;
   return [(sw - w) / 2, (sh - h) / 2, w, h];
 }
 
@@ -258,8 +272,8 @@ function frame(t) {
   if (t - lastT < 24) return; // 30 measurements a second is plenty, and saves battery
   lastT = t;
   if (demo) demo.draw(t);
-  const sw = demo ? demo.width : video.videoWidth, sh = demo ? demo.height : video.videoHeight;
-  if (!sw || !tracker || !view.width) return;
+  const [sw, sh] = sourceSize();
+  if (switching || !sw || !tracker || !view.width) return;
   const c = (lastCrop = crop(sw, sh)), W = small.width, H = small.height;
   vg.drawImage(source, ...c, 0, 0, view.width, view.height);
   sg.imageSmoothingQuality = 'high';
@@ -288,7 +302,7 @@ function frame(t) {
     status(!out.steady && t - startedAt > 500 ? 'Hold still' : tgt ? 'Locking on' : 'Watching');
   }
   // On slower devices, trade some detail for smoothness, but never mid-measurement.
-  if (load > 20 && detail > 260 && !lock && !tracker.tracks.some((q) => q.confirmed) && t - startedAt > 2500) { detail -= 70; load = 0; layout(); }
+  if (load > 20 && slower < 140 && !lock && !tracker.tracks.some((q) => q.confirmed) && t - startedAt > 2500) { slower += 70; load = 0; layout(); }
 }
 /** In the demo, say how fast the car really is. */
 function truth(s, c) {
@@ -355,7 +369,7 @@ function finish(tr) {
 const status = (text) => { if ($('#status').textContent !== text) $('#status').textContent = text; };
 
 function corners(s, k, color, weight, grow = 1) {
-  const u = view.width / view.clientWidth, p = 9 * u;
+  const u = dots, p = 9 * u;
   const w = (s.w * k + 2 * p) * grow, h = (s.h * k + 2 * p) * grow, x = s.vx * k - w / 2, y = s.vy * k - h / 2, c = Math.min(w, h) * 0.28;
   vg.beginPath();
   for (const [cx, cy, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x + w, y + h, -1, -1], [x, y + h, 1, -1]]) {
@@ -367,7 +381,7 @@ function corners(s, k, color, weight, grow = 1) {
 }
 /** Draw the measured object: trail, brackets and its speed. With a lock, dim the rest. */
 function mark(samples, r) {
-  const s = samples.at(-1), k = view.width / small.width, u = view.width / view.clientWidth;
+  const s = samples.at(-1), k = view.width / small.width, u = dots;
   const since = Math.min(1, (performance.now() - lockedAt) / 240), snap = lock ? 1 + 0.9 * (1 - since) ** 3 : 1;
   if (lock) {
     const w = s.w * k + 18 * u, h = s.h * k + 18 * u;
@@ -403,43 +417,78 @@ function loop(id) {
   next();
 }
 
+const openCamera = (which) => navigator.mediaDevices.getUserMedia({ audio: false, video: {
+  // 4:3 uses the whole sensor. 16:9 would cut a quarter off the width of an upright phone.
+  ...which, width: { ideal: 1920 }, height: { ideal: 1440 }, aspectRatio: { ideal: 4 / 3 }, frameRate: { ideal: 30, min: 10 } } });
+const BACK = { facingMode: { ideal: 'environment' } };
+const release = () => { video.srcObject?.getTracks().forEach((t) => t.stop()); video.srcObject = null; };
+/** Show a camera stream. False if the user stopped in the meantime. */
+async function attach(stream, id) {
+  if (id !== session) { stream.getTracks().forEach((t) => t.stop()); return false; }
+  video.srcObject = stream;
+  stream.getVideoTracks()[0].onended = () => { if (id === session) { stop(); fail('The camera stopped. Start it again.'); } };
+  try { await video.play(); } catch {}
+  return id === session;
+}
+/** Use the lens that suits the chosen zoom. Falls back to the normal one if the wide one won't open. */
+async function fitLens(id) {
+  if (switching || !wide || demo) return;
+  const goWide = zoom < 1, to = goWide ? wide.k : 1;
+  if (to === lens || (lens < 1 && lock)) return; // with a lock on, enlarge the picture instead of losing the object
+  switching = true; setLock(null); status('Changing lens');
+  try {
+    if (wide.zoom) await video.srcObject.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: goWide ? wide.zoom : wide.main }] });
+    else {
+      release(); // phones open one camera at a time
+      if (!(await attach(await openCamera(goWide ? { deviceId: { exact: wide.id } } : BACK), id))) return;
+    }
+    if (id !== session) return;
+    lens = to;
+  } catch {
+    if (id !== session) return;
+    wide = null; lens = 1; zoom = Math.max(1, zoom);
+    try { if (!video.srcObject && !(await attach(await openCamera(BACK), id))) return; } catch { if (id === session) { stop(); fail('The camera didn’t open. Start it again.'); } return; }
+  } finally { if (id === session) switching = false; }
+  lastT = -1e9; startedAt = performance.now(); layout(); tracker.reset(); showZoom();
+  fitLens(id); // the zoom may have been changed again meanwhile
+}
+
 async function begin(asDemo) {
   const id = ++session;
-  $('#error').hidden = true;
+  $('#error').hidden = true; switching = false; lens = 1; wide = null;
   loadBrain();
   if (asDemo) { demo = new DemoScene(); source = demo.canvas; } else {
     if (!navigator.mediaDevices?.getUserMedia) return fail('This browser can’t open the camera. Open FarSpeed in Safari or Chrome.');
     let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-        facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, min: 10 } } });
-    } catch (e) {
+    try { stream = await openCamera(BACK); } catch (e) {
       return fail(e.name === 'NotAllowedError'
         ? 'Camera access is off. Allow the camera for FarSpeed in your device settings, then try again.'
         : e.name === 'NotFoundError' ? 'No camera found on this device.'
         : 'The camera didn’t open. Close other apps using it, then try again.');
     }
-    if (id !== session) return stream.getTracks().forEach((t) => t.stop());
-    demo = null; source = video; video.srcObject = stream;
-    stream.getVideoTracks()[0].onended = () => { if (id === session) { stop(); fail('The camera stopped. Start it again.'); } };
-    try { await video.play(); } catch {}
+    demo = null; source = video;
+    if (!(await attach(stream, id))) return;
+    // Camera names are only given out once the camera is allowed.
+    try { wide = findWide(stream.getVideoTracks()[0], await navigator.mediaDevices.enumerateDevices()); } catch {}
     if (id !== session) return;
+    if (wide?.already) lens = wide.k;
   }
+  zoom = wanted < 1 ? wide?.k || 1 : wanted;
   document.body.classList.add('running');
   $('#go-label').textContent = 'Stop';
   $('#intro').hidden = true; view.hidden = $('#zoom').hidden = $('#status').hidden = false;
   startedAt = performance.now(); lastT = -1e9; asking = null;
-  layout(); tracker.reset(); show({ mps: 0 }, 'Touch an object to lock onto it');
+  layout(); tracker.reset(); showZoom(); show({ mps: 0 }, 'Touch an object to lock onto it');
   navigator.wakeLock?.request('screen').then((w) => { if (id === session) wake = w; else w.release(); }).catch(() => {});
   loop(id);
+  fitLens(id);
 }
 function fail(text) { $('#error').textContent = text; $('#error').hidden = false; }
 const running = () => document.body.classList.contains('running');
 function stop() {
   session++;
   if (tracker) { if (!lock) for (const t of tracker.tracks) if (t.confirmed) finish(t); setLock(null); rezoom = null; tracker.reset(); }
-  video.srcObject?.getTracks().forEach((t) => t.stop());
-  video.srcObject = null; demo = null;
+  release(); demo = null; switching = false;
   wake?.release().catch(() => {}); wake = null;
   document.body.classList.remove('running'); $('#panel').classList.remove('live');
   $('#go-label').textContent = 'Start';
@@ -449,17 +498,23 @@ function stop() {
 $('#go').onclick = () => { if (timing) { setTiming(false); render(); } else if (running()) stop(); else begin(false); };
 $('#demo').onclick = () => { store.pick = 'Car'; delete store.sizes.Car; render(); begin(true); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && running()) stop(); });
+function showZoom() {
+  const w = $('[data-zoom="wide"]');
+  w.hidden = !wide; if (wide) w.textContent = `${wide.k.toFixed(1).replace('0.', '.')}×`;
+  for (const b of $$('[data-zoom]')) on(b, b === w ? zoom < 1 : +b.dataset.zoom === zoom);
+}
 for (const b of $$('[data-zoom]')) b.onclick = () => {
-  const k = +b.dataset.zoom / zoom, W = small.width, H = small.height;
+  const to = b.dataset.zoom === 'wide' ? wide.k : +b.dataset.zoom, k = to / zoom, W = small.width, H = small.height;
   if (k === 1) return;
-  zoom = +b.dataset.zoom;
-  if (lock) { // stay on the same object at the new zoom
+  zoom = to; wanted = to < 1 ? 0.5 : to;
+  if (lock && zoom >= lens) { // stay on the same object at the new zoom
     const box = Lock.zoomed(lock.box, k, W, H), votes = lock.track.votes, gone = lock.state === 'gone' || !lock.sure;
-    setLock(null);
-    if (!gone && box.vx > 0 && box.vx < W && box.vy > 0 && box.vy < H) rezoom = { box, track: { samples: [], good: [], votes } };
+    if (!gone && box.vx > 0 && box.vx < W && box.vy > 0 && box.vy < H) {
+      setLock(null); rezoom = { box, track: { samples: [], good: [], votes } };
+      tracker.reset(); showZoom(); return;
+    }
   }
-  tracker?.reset();
-  for (const x of $$('[data-zoom]')) on(x, x === b);
+  setLock(null); rezoom = null; tracker?.reset(); showZoom(); fitLens(session);
 };
 // On touch-down rather than release: the object is still moving.
 view.onpointerdown = (e) => {
@@ -467,7 +522,7 @@ view.onpointerdown = (e) => {
   const r = view.getBoundingClientRect();
   touch(((e.clientX - r.left) / r.width) * small.width, ((e.clientY - r.top) / r.height) * small.height);
 };
-$('#release').onclick = () => { setLock(null); show({ mps: 0 }, 'Touch an object to lock onto it'); };
+$('#release').onclick = () => { setLock(null); fitLens(session); show({ mps: 0 }, 'Touch an object to lock onto it'); };
 
 // ---------- timer ----------
 let t0 = 0;
