@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FarSpeed</title>
+<meta name="description" content="Point your camera and see how fast it's going.">
+<meta name="theme-color" content="#e2ff3b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="FarSpeed">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/oxanium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Far<b>Speed</b></h1>
+  <div class="modes" role="group" aria-label="Mode">
+    <button id="mode-camera" aria-pressed="true">Camera</button>
+    <button id="mode-timer" aria-pressed="false">Timer</button>
+  </div>
+  <button id="install" class="pill">Install</button>
+</header>
+
+<main>
+  <section id="stage" aria-label="Camera view">
+    <canvas id="view"></canvas>
+    <video id="video" playsinline muted autoplay aria-hidden="true"></video>
+    <p id="status" role="status" hidden></p>
+    <div id="intro">
+      <h2>Point. Hold still.<br>See the speed.</h2>
+      <button id="start" class="primary">Start camera</button>
+      <button id="demo" class="link">Try the demo</button>
+      <p id="error" role="alert" hidden></p>
+    </div>
+    <div id="camtools" hidden>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button data-zoom="1" aria-pressed="true">1×</button>
+        <button data-zoom="2" aria-pressed="false">2×</button>
+        <button data-zoom="4" aria-pressed="false">4×</button>
+        <button data-zoom="8" aria-pressed="false">8×</button>
+      </div>
+      <button id="stop">Stop</button>
+    </div>
+  </section>
+
+  <section id="timer" aria-label="Timer" hidden>
+    <p>Pick two landmarks. Tap as it passes each one.</p>
+    <div class="stepper">
+      <span>Distance between them</span>
+      <button data-dist="-1" aria-label="Shorter">−</button>
+      <label><input id="dist" type="number" inputmode="decimal" min="0" step="any" aria-label="Distance between landmarks"><i id="dist-unit"></i></label>
+      <button data-dist="1" aria-label="Longer">+</button>
+    </div>
+    <button id="tap"><strong id="tap-label">Tap at first landmark</strong><span id="tap-time">0.00 s</span></button>
+  </section>
+
+  <section id="panel">
+    <div id="readout">
+      <div class="line">
+        <output id="speed">0</output>
+        <button id="unit" aria-label="Change units">mph</button>
+      </div>
+      <div class="tape" aria-hidden="true"><i id="fill"></i></div>
+      <p id="note">No reading yet</p>
+    </div>
+
+    <div id="objects">
+      <h2>What are you tracking?</h2>
+      <div class="chips" role="group" aria-label="Object type"></div>
+      <div class="stepper">
+        <span id="size-name">Real length</span>
+        <button data-size="-1" aria-label="Smaller">−</button>
+        <label><input id="size" type="number" inputmode="decimal" min="0" step="any" aria-labelledby="size-name"><i id="size-unit"></i></label>
+        <button data-size="1" aria-label="Larger">+</button>
+      </div>
+    </div>
+
+    <div id="log" hidden>
+      <h2>Readings <button id="clear" class="link">Clear</button></h2>
+      <ol id="list"></ol>
+    </div>
+  </section>
+</main>
+
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <h2 id="sheet-title">Put FarSpeed on your device</h2>
+  <div data-os="ios">
+    <p>On iPhone or iPad, open this page in Safari, then:</p>
+    <ol>
+      <li>Tap the <b>Share</b> button
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 11H5v10h14V11h-2"/></svg></li>
+      <li>Choose <b>Add to Home Screen</b></li>
+      <li>Tap <b>Add</b></li>
+    </ol>
+  </div>
+  <div data-os="other">
+    <p>Open your browser menu and choose <b>Install app</b> or <b>Add to Home screen</b>.</p>
+  </div>
+  <p>It opens full screen and works without a connection.</p>
+  <button id="sheet-close" class="primary">Got it</button>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
