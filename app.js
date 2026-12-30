@@ -1,4 +1,5 @@
 import { Tracker, estimate, summarize } from './tracker.js';
+import { Lock } from './lock.js';
 import { DemoScene } from './demo.js';
 
 const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
@@ -39,17 +40,24 @@ const spec = (kind) => {
 
 // ---------- readout ----------
 let shown = { mps: 0, err: 0, max: 45 };
-const fmt = (mps) => { const v = mps * UNITS[store.unit].k; return v < 19.95 ? v.toFixed(1) : String(Math.round(v)); };
+// Show a decimal only when the reading is good enough to deserve one.
+const fine = (mps, err) => { const k = UNITS[store.unit].k; return mps * k < 19.95 || (err > 0 && err * k < 0.5); };
+const fmt = (mps, err = 0) => { const v = mps * UNITS[store.unit].k; return fine(mps, err) ? v.toFixed(1) : String(Math.round(v)); };
 const fmtErr = (r) => {
   if (!r.err) return '';
   const v = r.err * UNITS[store.unit].k;
-  return `±${r.mps * UNITS[store.unit].k < 19.95 ? Math.max(0.1, v).toFixed(1) : Math.max(1, Math.round(v))}`;
+  return `±${fine(r.mps, r.err) ? Math.max(0.1, v).toFixed(1) : Math.max(1, Math.round(v))}`;
 };
 function show(r, note, live = false) {
   shown = { max: 45, err: 0, ...r };
-  $('#speed').textContent = shown.mps ? fmt(shown.mps) : '0';
+  $('#speed').textContent = shown.mps ? fmt(shown.mps, shown.err) : '0';
   $('#err').textContent = shown.mps ? fmtErr(shown) : '';
-  $('#fill').style.clipPath = `inset(0 ${100 - Math.min(100, (shown.mps / shown.max) * 100)}% 0 0)`;
+  const k = UNITS[store.unit].k, top = [10, 20, 40, 60, 100, 160, 200, 300, 400, 700, 1200].find((n) => n >= shown.max * k * 0.98) || 1200;
+  $('#fill').style.clipPath = `inset(0 ${100 - Math.min(100, ((shown.mps * k) / top) * 100)}% 0 0)`;
+  if ($('#scale').dataset.top !== String(top)) {
+    $('#scale').dataset.top = top;
+    $('#scale').replaceChildren(...[0, 1, 2, 3, 4].map((n) => { const s = document.createElement('span'); s.textContent = (top * n) / 4; return s; }));
+  }
   $('#panel').classList.toggle('live', live);
   if (note != null) $('#note').textContent = note;
 }
@@ -64,7 +72,7 @@ function renderLog() {
   for (const p of $$('.empty')) p.hidden = !!store.log.length; $('#clear').hidden = !store.log.length;
   for (const ol of $$('.list')) ol.replaceChildren(...store.log.map((r) => {
     const li = document.createElement('li'), [b, s, t] = ['b', 'span', 'time'].map((n) => document.createElement(n));
-    b.textContent = `${fmt(r.mps)} ${store.unit}`; s.textContent = `${fmtErr(r)} ${r.what}`.trim();
+    b.textContent = `${fmt(r.mps, r.err)} ${store.unit}`; s.textContent = `${fmtErr(r)} ${r.what}`.trim();
     t.textContent = new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     li.append(b, s, t); return li;
   }));
@@ -127,7 +135,7 @@ function loadBrain() {
     brain.onmessage = ({ data }) => {
       if (data.ready) brainReady = true;
       else if (data.failed) brainReady = false;
-      else if (asking && data.id === asking.id) { const q = asking; asking = null; learnKind(q, data.found); }
+      else if (asking && data.id === asking.id) { const q = asking; asking = null; if (q.lock) answered(q, data.found); else learnKind(q, data.found); }
     };
   } catch { brain = {}; }
 }
@@ -141,6 +149,36 @@ function ask(tr, c, t) {
   eg.drawImage(source, x, y, side, side, 0, 0, 320, 320);
   const q = (asking = { id: ++askId, tr, w: (s.w * k * 320) / side, h: (s.h * k * 320) / side });
   createImageBitmap(eye).then((image) => brain.postMessage({ id: q.id, image }, [image]), () => { asking = null; });
+}
+/** Look closely around the locked object, or under the finger when it was just touched. */
+function askLock(x, y, t, finger) {
+  if (!brainReady || (asking && !finger)) return;
+  const b = lock.box, k = lastCrop[2] / small.width;
+  const side = Math.max(2.4 * Math.max(b.w, b.h), 0.36 * Math.max(small.width, small.height));
+  const x0 = x - side / 2, y0 = y - side / 2;
+  eg.fillStyle = '#808080'; eg.fillRect(0, 0, 320, 320);
+  eg.drawImage(source, lastCrop[0] + x0 * k, lastCrop[1] + y0 * k, side * k, side * k, 0, 0, 320, 320);
+  lock.askedAt = t; lock.asked = true;
+  const q = (asking = { id: ++askId, lock, finger, from: { x: lock.x, y: lock.y }, off: { ...tracker.off }, x0, y0, z: side / 320 });
+  createImageBitmap(eye).then((image) => brain.postMessage({ id: q.id, image }, [image]), () => { asking = null; });
+}
+function answered(q, found) {
+  if (q.lock !== lock || lock.state === 'gone') return;
+  // A rider and their bike are one object.
+  let list = found;
+  for (const bike of found.filter((f) => /ike$/.test(f.kind))) list = list.map((f) => {
+    if (f.kind !== 'Person' || f.x > bike.x + bike.w || f.x + f.w < bike.x || f.y > bike.y + bike.h || f.y + f.h < bike.y) return f;
+    const x = Math.min(f.x, bike.x), y = Math.min(f.y, bike.y);
+    return { ...bike, x, y, w: Math.max(f.x + f.w, bike.x + bike.w) - x, h: Math.max(f.y + f.h, bike.y + bike.h) - y };
+  });
+  // When just touched, the finger is at the middle of the picture.
+  const finger = q.finger && { x: q.x0 + 160 * q.z + q.off.x, y: q.y0 + 160 * q.z + q.off.y };
+  const f = lock.sees(list.map((f) => ({ kind: f.kind, score: f.score, x: q.x0 + (f.x + f.w / 2) * q.z + q.off.x,
+    y: q.y0 + (f.y + f.h / 2) * q.z + q.off.y, w: f.w * q.z, h: f.h * q.z })), q.from, lastT, finger);
+  if (!f) return;
+  const v = (lock.track.votes ||= { n: 0, score: {}, wr: [], hr: [] });
+  v.n++; v.score[f.kind] = (v.score[f.kind] || 0) + f.score;
+  if (lock.outlined) { v.wr.push(f.w / lock.w); v.hr.push(f.h / lock.h); }
 }
 function learnKind({ tr, w, h }, found) {
   const v = (tr.votes ||= { n: 0, score: {}, wr: [], hr: [] });
@@ -176,10 +214,15 @@ function read(tr, samples, measure = estimate) {
   }
   const m = { ...spec(kind) };
   if (!sure) m.sizeErr = Math.max(0.25, m.sizeErr);
-  // The recognizer's outline leaves out shadows and reflections. Use it when it clearly disagrees.
+  // The recognizer's outline can leave out a shadow, but can also miss part of the object.
+  // Shadows on the ground mostly add height, so correct only that. Otherwise admit the doubt.
   const flat = Math.abs(samples.at(-1).x - samples[0].x) >= Math.abs(samples.at(-1).y - samples[0].y);
-  const ratios = tr.votes && (m.dim === 'height' || (m.dim === 'along') !== flat ? tr.votes.hr : tr.votes.wr);
-  if (ratios?.length >= 3) { const q = mid(ratios); if (q > 0.5 && q < 0.9) m.scale = q; }
+  const useH = m.dim === 'height' || (m.dim === 'along') !== flat, ratios = tr.votes && (useH ? tr.votes.hr : tr.votes.wr);
+  if (ratios?.length >= 3) {
+    const q = mid(ratios);
+    if (m.dim === 'height' && q > 0.7 && q < 0.9) m.scale = q;
+    else if (q < 0.85) m.sizeErr = Math.hypot(m.sizeErr, Math.min(0.15, (1 - q) / 2));
+  }
   const r = measure(samples, { ...m, focal: 0.8 * Math.max(small.width, small.height) * zoom });
   return r && { ...r, kind, sure, max: m.max };
 }
@@ -189,6 +232,7 @@ const view = $('#view'), vg = view.getContext('2d'), video = $('#video');
 const small = document.createElement('canvas'), sg = small.getContext('2d', { willReadFrequently: true });
 let source = null, demo = null, tracker = null, zoom = 1, session = 0, wake = null, startedAt = 0;
 let detail = 400, load = 0, lastT = -1e9;
+let lock = null, lockedAt = 0, rezoom = null, lastBlobs = [], lastCrop = null;
 
 function layout() {
   const r = $('#stage').getBoundingClientRect();
@@ -197,7 +241,7 @@ function layout() {
   view.width = Math.round(r.width * d); view.height = Math.round(r.height * d);
   const k = detail / Math.max(r.width, r.height);
   const w = Math.max(100, Math.round(r.width * k)), h = Math.max(100, Math.round(r.height * k));
-  if (!tracker || w !== small.width || h !== small.height) { small.width = w; small.height = h; tracker = new Tracker(w, h); }
+  if (!tracker || w !== small.width || h !== small.height) { small.width = w; small.height = h; tracker = new Tracker(w, h); setLock(null); }
 }
 new ResizeObserver(layout).observe($('#stage'));
 
@@ -216,7 +260,7 @@ function frame(t) {
   if (demo) demo.draw(t);
   const sw = demo ? demo.width : video.videoWidth, sh = demo ? demo.height : video.videoHeight;
   if (!sw || !tracker || !view.width) return;
-  const c = crop(sw, sh), W = small.width, H = small.height;
+  const c = (lastCrop = crop(sw, sh)), W = small.width, H = small.height;
   vg.drawImage(source, ...c, 0, 0, view.width, view.height);
   sg.imageSmoothingQuality = 'high';
   sg.drawImage(source, ...c, 0, 0, W, H);
@@ -224,22 +268,78 @@ function frame(t) {
   const out = tracker.process(px, t);
   load += 0.05 * (performance.now() - t0 - load);
 
+  lastBlobs = out.blobs;
+  if (rezoom) { setLock(new Lock(tracker, rezoom.box, t, true, rezoom.track)); lock.asked = true; lock.askedAt = t; rezoom = null; }
+  if (lock) return follow(t, c, out);
   for (const tr of out.finished) finish(tr);
   const tgt = out.target;
   if (tgt) { tgt.seen = true; ask(tgt, c, t); }
+  const rest = tracker.tracks.filter((q) => q !== tgt && q.confirmed && !q.missed);
+  for (const q of rest) corners(q.samples.at(-1), view.width / W, '#ffffff', 1.5);
   const r = tgt && read(tgt, tgt.live || []);
   if (r && r.err < r.mps * 0.4) {
-    show(r, demo?.speed ? `Demo car is really doing ${fmt(demo.speed)} ${store.unit}`
-      : r.px < 14 ? 'Zoom in for a more precise reading'
-      : r.angled ? 'At an angle, so really faster' : `${name(r)} moving ${r.dir > 0 ? 'right' : 'left'}`, true);
-    mark(tgt, view.width / W);
+    show(r, rest.length ? 'Touch the one you want' : truth(tgt.samples.at(-1), c) ||
+      (r.px < 14 ? 'Zoom in for a more precise reading'
+      : r.angled ? 'At an angle, so really faster' : `${name(r)} moving ${r.dir > 0 ? 'right' : 'left'}`), true);
+    mark(tgt.samples, r);
     status(r.sure ? r.kind : 'Identifying');
   } else {
     $('#panel').classList.remove('live');
     status(!out.steady && t - startedAt > 500 ? 'Hold still' : tgt ? 'Locking on' : 'Watching');
   }
   // On slower devices, trade some detail for smoothness, but never mid-measurement.
-  if (load > 20 && detail > 260 && !tracker.tracks.some((q) => q.confirmed) && t - startedAt > 2500) { detail -= 70; load = 0; layout(); }
+  if (load > 20 && detail > 260 && !lock && !tracker.tracks.some((q) => q.confirmed) && t - startedAt > 2500) { detail -= 70; load = 0; layout(); }
+}
+/** In the demo, say how fast the car really is. */
+function truth(s, c) {
+  const v = demo?.speedAt(c[0] + (s.vx * c[2]) / small.width, c[1] + (s.vy * c[3]) / small.height);
+  return v ? `Demo car is really doing ${fmt(v)} ${store.unit}` : '';
+}
+
+// ---------- focus on one touched object ----------
+function setLock(next) {
+  if (lock && !lock.saved && lock.track.confirmed) finish(lock.track);
+  lock = next; $('#release').hidden = !lock;
+}
+function touch(x, y) {
+  const inside = (b) => Math.max(0, Math.abs(b.vx - x) - b.w / 2) + Math.max(0, Math.abs(b.vy - y) - b.h / 2);
+  const b = lastBlobs.filter((q) => inside(q) < 10).sort((p, q) => inside(p) - inside(q) || p.area - q.area)[0];
+  const tr = b && tracker.tracks.find((q) => q.samples.at(-1) === b);
+  setLock(new Lock(tracker, b || { vx: x, vy: y, w: 34, h: 34 }, lastT, !!b, tr));
+  if (tr) tr.seen = false; // it now belongs to the lock, so it is saved once
+  lockedAt = performance.now();
+  askLock(x, y, lastT, true);
+}
+/** One frame with a lock on: measure that object and ignore everything else. */
+function follow(t, c, out) {
+  const state = lock.update(t, out.blobs), tr = lock.track, s = tr.samples.at(-1);
+  if (state === 'gone') {
+    if (!lock.saved) {
+      if (tr.confirmed) finish(tr);
+      lock.saved = true; $('#panel').classList.remove('live');
+    }
+    status('Out of view');
+    $('#note').textContent = 'It left the view. Touch another object.';
+    return;
+  }
+  if (!lock.asked) askLock(lock.box.vx, lock.box.vy, t, true);
+  else if (t - lock.askedAt > (state === 'on' && lock.outlined && tr.votes?.n > 3 ? 500 : 150)) askLock(lock.box.vx, lock.box.vy, t, false);
+  const top = Object.entries(tr.votes?.score || {}).sort((a, b) => b[1] - a[1])[0];
+  const what = KINDS[store.pick] && store.pick !== 'Other' ? store.pick : top ? top[0] : 'Object';
+  status(state === 'searching' ? 'Searching' : `Locked: ${what}`);
+  const r = tr.confirmed && read(tr, tr.live), slow = !tr.vel || Math.hypot(tr.vel.vx, tr.vel.vy) < 0.06 * Math.max(lock.w, lock.h);
+  const box = { ...lock.box };
+  if (state === 'searching') {
+    $('#note').textContent = 'Hidden. Still looking for it.';
+    mark(tr.samples.concat({ ...box, x: lock.x, y: lock.y }), null);
+  } else if (!tr.confirmed || (slow && tr.live.length >= 5)) {
+    show({ mps: 0 }, tr.confirmed ? `${what} has stopped` : 'Locked on. Waiting for it to move.');
+    mark([{ ...box, x: lock.x, y: lock.y }], null);
+  } else {
+    const ok = r && r.err < r.mps * 0.4;
+    if (ok) show(r, truth(s, c) || (r.px < 14 ? 'Zoom in for a more precise reading' : r.angled ? 'At an angle, so really faster' : `${name(r)} moving ${r.dir > 0 ? 'right' : 'left'}`), true);
+    mark(tr.samples, ok ? r : null);
+  }
 }
 const name = (r) => (r.kind === 'Other' ? 'Object' : r.sure ? r.kind : `Unrecognized, sized like a ${r.kind.toLowerCase()},`);
 function finish(tr) {
@@ -254,22 +354,40 @@ function finish(tr) {
 }
 const status = (text) => { if ($('#status').textContent !== text) $('#status').textContent = text; };
 
-function mark(tr, k) {
-  const s = tr.samples.at(-1), u = view.width / view.clientWidth, p = 9 * u;
-  // Trail: where it has been, drawn at its past positions in the scene.
-  vg.fillStyle = '#e2ff3b';
-  tr.samples.slice(-45).forEach((q, i, a) => {
-    if (i % 3) return;
-    const x = (q.x - s.x + s.vx) * k, y = (q.y - s.y + s.vy + s.h / 2) * k + p * 1.6, z = (1 + (3 * i) / a.length) * u;
-    vg.fillRect(x - z / 2, y, z, z * 2.4);
-  });
-  const x = (s.vx - s.w / 2) * k - p, y = (s.vy - s.h / 2) * k - p, w = s.w * k + 2 * p, h = s.h * k + 2 * p, c = Math.min(w, h) * 0.3;
+function corners(s, k, color, weight, grow = 1) {
+  const u = view.width / view.clientWidth, p = 9 * u;
+  const w = (s.w * k + 2 * p) * grow, h = (s.h * k + 2 * p) * grow, x = s.vx * k - w / 2, y = s.vy * k - h / 2, c = Math.min(w, h) * 0.28;
   vg.beginPath();
   for (const [cx, cy, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x + w, y + h, -1, -1], [x, y + h, 1, -1]]) {
     vg.moveTo(cx + dx * c, cy); vg.lineTo(cx, cy); vg.lineTo(cx, cy + dy * c);
   }
-  vg.strokeStyle = '#0c1424'; vg.lineWidth = 7 * u; vg.stroke();
-  vg.strokeStyle = '#e2ff3b'; vg.lineWidth = 3.5 * u; vg.stroke();
+  vg.strokeStyle = '#0c1424'; vg.lineWidth = (weight + 3) * u; vg.stroke();
+  vg.strokeStyle = color; vg.lineWidth = weight * u; vg.stroke();
+  return { x, y, w, h };
+}
+/** Draw the measured object: trail, brackets and its speed. With a lock, dim the rest. */
+function mark(samples, r) {
+  const s = samples.at(-1), k = view.width / small.width, u = view.width / view.clientWidth;
+  const since = Math.min(1, (performance.now() - lockedAt) / 240), snap = lock ? 1 + 0.9 * (1 - since) ** 3 : 1;
+  if (lock) {
+    const w = s.w * k + 18 * u, h = s.h * k + 18 * u;
+    vg.beginPath(); vg.rect(0, 0, view.width, view.height); vg.rect(s.vx * k - w / 2, s.vy * k - h / 2, w, h);
+    vg.fillStyle = `rgba(12,20,36,${0.5 * since})`; vg.fill('evenodd');
+  }
+  vg.fillStyle = '#e2ff3b';
+  samples.slice(-45).forEach((q, i, a) => {
+    if (i % 3) return;
+    const x = (q.x - s.x + s.vx) * k, y = (q.y - s.y + s.vy + s.h / 2) * k + 15 * u, z = (1 + (3 * i) / a.length) * u;
+    vg.fillRect(x - z / 2, y, z, z * 2.4);
+  });
+  const b = corners(s, k, '#e2ff3b', lock ? 4 : 3, snap);
+  if (!r) return;
+  const text = `${fmt(r.mps, r.err)} ${store.unit}`, size = 17 * u, ph = 30 * u, cut = 8 * u;
+  vg.font = `800 ${size}px Oxanium, sans-serif`; vg.textBaseline = 'middle';
+  const tw = vg.measureText(text).width + 22 * u;
+  const x = Math.max(8 * u, Math.min(view.width - tw - 8 * u, b.x)), y = b.y - ph - 8 * u > 52 * u ? b.y - ph - 8 * u : b.y + b.h + 22 * u;
+  vg.beginPath(); vg.moveTo(x + cut, y); vg.lineTo(x + tw, y); vg.lineTo(x + tw, y + ph - cut); vg.lineTo(x + tw - cut, y + ph); vg.lineTo(x, y + ph); vg.lineTo(x, y + cut);
+  vg.fillStyle = '#e2ff3b'; vg.fill(); vg.fillStyle = '#0c1424'; vg.fillText(text, x + 11 * u, y + ph / 2 + u);
 }
 
 function loop(id) {
@@ -311,7 +429,7 @@ async function begin(asDemo) {
   $('#go-label').textContent = 'Stop';
   $('#intro').hidden = true; view.hidden = $('#zoom').hidden = $('#status').hidden = false;
   startedAt = performance.now(); lastT = -1e9; asking = null;
-  layout(); tracker.reset(); show({ mps: 0 }, 'Hold still while something crosses');
+  layout(); tracker.reset(); show({ mps: 0 }, 'Touch an object to lock onto it');
   navigator.wakeLock?.request('screen').then((w) => { if (id === session) wake = w; else w.release(); }).catch(() => {});
   loop(id);
 }
@@ -319,26 +437,37 @@ function fail(text) { $('#error').textContent = text; $('#error').hidden = false
 const running = () => document.body.classList.contains('running');
 function stop() {
   session++;
-  if (tracker) { for (const t of tracker.tracks) if (t.confirmed) finish(t); tracker.reset(); }
+  if (tracker) { if (!lock) for (const t of tracker.tracks) if (t.confirmed) finish(t); setLock(null); rezoom = null; tracker.reset(); }
   video.srcObject?.getTracks().forEach((t) => t.stop());
   video.srcObject = null; demo = null;
   wake?.release().catch(() => {}); wake = null;
   document.body.classList.remove('running'); $('#panel').classList.remove('live');
   $('#go-label').textContent = 'Start';
-  if ($('#note').textContent.startsWith('Hold still')) idle();
+  if ($('#note').textContent.startsWith('Touch')) idle();
   $('#intro').hidden = false; view.hidden = $('#zoom').hidden = $('#status').hidden = true;
 }
 $('#go').onclick = () => { if (timing) { setTiming(false); render(); } else if (running()) stop(); else begin(false); };
 $('#demo').onclick = () => { store.pick = 'Car'; delete store.sizes.Car; render(); begin(true); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && running()) stop(); });
 for (const b of $$('[data-zoom]')) b.onclick = () => {
-  zoom = +b.dataset.zoom; tracker?.reset();
+  const k = +b.dataset.zoom / zoom, W = small.width, H = small.height;
+  if (k === 1) return;
+  zoom = +b.dataset.zoom;
+  if (lock) { // stay on the same object at the new zoom
+    const box = Lock.zoomed(lock.box, k, W, H), votes = lock.track.votes, gone = lock.state === 'gone' || !lock.sure;
+    setLock(null);
+    if (!gone && box.vx > 0 && box.vx < W && box.vy > 0 && box.vy < H) rezoom = { box, track: { samples: [], good: [], votes } };
+  }
+  tracker?.reset();
   for (const x of $$('[data-zoom]')) on(x, x === b);
 };
-view.onclick = (e) => {
+// On touch-down rather than release: the object is still moving.
+view.onpointerdown = (e) => {
+  if (!running() || !tracker || !e.isPrimary) return;
   const r = view.getBoundingClientRect();
-  tracker?.lockAt(((e.clientX - r.left) / r.width) * small.width, ((e.clientY - r.top) / r.height) * small.height);
+  touch(((e.clientX - r.left) / r.width) * small.width, ((e.clientY - r.top) / r.height) * small.height);
 };
+$('#release').onclick = () => { setLock(null); show({ mps: 0 }, 'Touch an object to lock onto it'); };
 
 // ---------- timer ----------
 let t0 = 0;

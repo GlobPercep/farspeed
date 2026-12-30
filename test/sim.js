@@ -11,7 +11,7 @@ for (let k = 0; k < 900; k++) {
   for (let y = Math.max(0, cy - r | 0); y < Math.min(TH, cy + r); y++)
     for (let x = Math.max(0, cx - r | 0); x < Math.min(TW, cx + r); x++) tex[y * TW + x] += v;
 }
-const sample = (x, y) => {
+export const sample = (x, y) => {
   const i = x | 0, j = y | 0, a = x - i, b = y - j, q = (u, v) => tex[v * TW + u];
   return 120 + (q(i, j) * (1 - a) + q(i + 1, j) * a) * (1 - b) + (q(i, j + 1) * (1 - a) + q(i + 1, j + 1) * a) * b;
 };

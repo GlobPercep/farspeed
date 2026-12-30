@@ -1,6 +1,6 @@
 // Opens instantly from the saved copy, then refreshes it for next time.
-const CACHE = 'farspeed-v2', BRAIN = 'farspeed-brain-1';
-const FILES = ['./', 'style.css', 'app.js', 'tracker.js', 'demo.js', 'recognizer.js', 'manifest.webmanifest',
+const CACHE = 'farspeed-v3', BRAIN = 'farspeed-brain-1';
+const FILES = ['./', 'style.css', 'app.js', 'tracker.js', 'lock.js', 'demo.js', 'recognizer.js', 'manifest.webmanifest',
   'fonts/oxanium.woff2', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 // Large and never edited in place: saved once, separately, so app updates stay small.
 const BIG = ['vision_bundle.mjs', 'vision_wasm_module_internal.js', 'vision_wasm_module_internal.wasm', 'efficientdet_lite0.tflite'];

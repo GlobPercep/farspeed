@@ -27,19 +27,22 @@
     <div id="intro">
       <svg viewBox="0 0 320 120" aria-hidden="true">
         <path class="ruler" d="M0 104H320" />
+        <g class="other"><rect x="-20" y="8" width="40" height="18" rx="9" /></g>
         <g class="runner">
           <path class="trail" d="M-86 60H-34M-70 72H-34M-60 48H-34" />
           <rect x="-26" y="46" width="52" height="28" rx="14" />
           <path class="lock" d="M-40 46V32H-26M26 32H40V46M40 74V88H26M-26 88H-40V74" />
         </g>
       </svg>
-      <h2>Hold still while it crosses in front of you.</h2>
+      <h2>Touch it.<br>See its speed.</h2>
+      <p>Hold still while it crosses in front of you.</p>
       <p id="error" role="alert" hidden></p>
       <button id="demo" class="link">Try the demo</button>
     </div>
     <canvas id="view" hidden></canvas>
     <video id="video" playsinline muted autoplay aria-hidden="true"></video>
     <p id="status" role="status" hidden></p>
+    <button id="release" hidden>Track anything</button>
     <div id="zoom" role="group" aria-label="Zoom" hidden>
       <button data-zoom="1" aria-pressed="true">1×</button>
       <button data-zoom="2" aria-pressed="false">2×</button>
@@ -67,6 +70,7 @@
       </div>
     </div>
     <div class="tape" aria-hidden="true"><i id="fill"></i></div>
+    <div id="scale" aria-hidden="true"></div>
     <p id="note"></p>
     <div id="controls">
       <button id="what" aria-haspopup="dialog"><small>Measuring</small><span id="what-name">Anything</span></button>

@@ -68,8 +68,7 @@ export function estimate(samples, { dim, size, sizeErr = 0, scale = 1, focal = 0
   if (n < 5 || ok[n - 1].t - ok[0].t < 100) return null;
 
   const t = ok.map((s) => s.t - ok[0].t), span = t[n - 1];
-  // Partly covered edge pixels make the box about a pixel too big.
-  const len = ok.map((s) => (useH ? s.h : s.w) - 1);
+  const len = ok.map((s) => (useH ? s.h : s.w));
   const mid = median(len), grow = robustLine(t, len);
   const growing = n >= 10 && Math.abs(grow.slope) * span > Math.max(1, 0.03 * mid) && Math.abs(grow.slope) > 3 * grow.se;
   const lenAt = (q) => (growing ? Math.max(mid * 0.4, grow.icpt + grow.slope * q) : mid);
@@ -132,25 +131,13 @@ export class Tracker {
   reset() {
     this.ready = false;
     this.origin = { x: 0, y: 0 };
+    this.off = { x: 0, y: 0 }; // frame position + off = position in the scene
     this.tracks = [];
     this.targetId = null;
     this.nextId = 1;
   }
 
-  /** Lock onto whatever is moving at this point of the frame. */
-  lockAt(x, y) {
-    let best = null, bd = this.w * 0.15;
-    for (const t of this.tracks) {
-      const s = t.samples[t.samples.length - 1];
-      const d = Math.hypot(Math.max(0, Math.abs(x - s.vx) - s.w / 2),
-                           Math.max(0, Math.abs(y - s.vy) - s.h / 2));
-      if (d < bd) { bd = d; best = t; }
-    }
-    if (best) this.targetId = best.id;
-    return !!best;
-  }
-
-  /** Feed one frame. Returns { target, finished, steady }. */
+  /** Feed one frame. Returns { target, finished, blobs, steady }. */
   process(rgba, t) {
     const { w, h } = this, n = w * h, [Y, C] = this.ch;
     for (let i = 0, p = 0; i < n; i++, p += 4) {
@@ -165,10 +152,11 @@ export class Tracker {
     if (reg.x || reg.y) this.shift(reg.x, reg.y);
     this.origin.x += reg.x; this.origin.y += reg.y;
 
+    this.off = { x: this.origin.x + reg.sx, y: this.origin.y + reg.sy };
     this.segment(reg.cost);
-    const finished = this.associate(this.blobs(), t, reg);
+    const blobs = this.blobs(), finished = this.associate(blobs, t, reg);
     this.learn();
-    return { target: this.target(), finished, steady: Math.hypot(reg.x, reg.y) < 8 };
+    return { target: this.target(), finished, blobs, steady: Math.hypot(reg.x, reg.y) < 8 };
   }
 
   rebuild() {
@@ -177,7 +165,8 @@ export class Tracker {
     this.ready = true;
     const finished = this.tracks.filter((t) => t.confirmed);
     this.tracks = []; this.targetId = null;
-    return { target: null, finished, steady: false };
+    this.clean.fill(0);
+    return { target: null, finished, blobs: [], steady: false };
   }
 
   // Camera movement: find the shift that best lines this frame up with the background.
@@ -291,10 +280,32 @@ export class Tracker {
       }
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
       if (area < 12 || bw * bh > w * h * 0.7) continue;
-      out.push({ area, w: bw, h: bh, vx: (x0 + x1 + 1) / 2, vy: (y0 + y1 + 1) / 2,
+      const L = this.edge(x0, 1, y0, y1, false), R = this.edge(x1, -1, y0, y1, false);
+      const T = this.edge(y0, 1, x0, x1, true), B = this.edge(y1, -1, x0, x1, true);
+      out.push({ area, w: Math.max(1, bw - L - R), h: Math.max(1, bh - T - B),
+        vx: (x0 + L + x1 + 1 - R) / 2, vy: (y0 + T + y1 + 1 - B) / 2,
         edge: x0 <= 2 || y0 <= 2 || x1 >= w - 3 || y1 >= h - 3 });
     }
     return out.sort((a, b) => b.area - a.area).slice(0, 10);
+  }
+
+  /**
+   * How far inside its outermost pixels an object's edge really lies, 0 to 1.6 px.
+   * A pixel the object only half covers differs from the background half as much
+   * as one it fills, which places the edge to a fraction of a pixel.
+   */
+  edge(at, dir, from, to, vertical) {
+    const { w, clean, ch: [Y, C] } = this;
+    const diff = (i) => Math.abs(Y.cur[i] - Y.bg[i]) + Math.abs(C.cur[i] - C.bg[i]);
+    let gap = 0, n = 0;
+    for (let q = from; q <= to; q++) {
+      const i = vertical ? at * w + q : q * w + at, step = vertical ? dir * w : dir;
+      if (!clean[i] || !clean[i + step] || !clean[i + 2 * step]) continue;
+      const full = diff(i + 2 * step);
+      if (full < 12) continue;
+      gap += Math.max(0, 1 - diff(i) / full) + Math.max(0, 1 - diff(i + step) / full); n++;
+    }
+    return n ? Math.min(1.6, gap / n) : 0.5;
   }
 
   associate(blobs, t, reg) {
