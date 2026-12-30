@@ -6,13 +6,15 @@ FarSpeed is a web app you install from the browser. It runs entirely on your dev
 
 ## Use it
 
-1. Tap **Start camera** and choose what you're tracking.
+1. Tap **Start**. FarSpeed recognizes what it sees: cars, trucks, buses, bikes, people and more.
 2. Hold still while it crosses in front of you. Use 2×, 4× or 8× if it looks small.
-3. Read the speed. Finished readings are saved in the list.
+3. Read the speed. The ± shows how far off it could be. Finished readings are saved.
 
 If several things are moving, tap the one you want.
 
-**Timer** works without the camera. Enter the distance between two landmarks, then tap as the object passes each one.
+**For the tightest reading,** tap **Measuring**, pick the object and enter its real size. A typical car length can be 6% off; the real length removes most of that error.
+
+**Timer** (under **Measuring**) works without the camera. Enter the distance between two landmarks, then tap as the object passes each one.
 
 ## Install
 
@@ -21,7 +23,9 @@ If several things are moving, tap the one you want.
 
 ## How it measures
 
-The app finds the moving object, cancels out camera shake, and counts how many of its own lengths it travels each second. Multiplying by its real length gives the speed, so you never need to know how far away it is.
+The app finds the moving object, cancels out camera shake, and counts how many of its own lengths it travels each second. Multiplying by its real length gives the speed, so you never need to know how far away it is. Outlier-resistant fitting ignores bad frames, and changes in apparent size are corrected for.
+
+A small recognition model (EfficientDet-Lite0) runs on the device to tell what the object is and to leave out shadows. No images leave the device.
 
 That means accuracy depends on the real size you enter: if the length is 10% off, so is the speed. Results are best when the object
 
@@ -40,4 +44,4 @@ npm start   # http://localhost:8080
 npm test    # checks the motion engine against known speeds
 ```
 
-The font is Oxanium, under the SIL Open Font License (`fonts/OFL.txt`).
+The font is Oxanium, under the SIL Open Font License (`fonts/OFL.txt`). `vendor/` holds MediaPipe Tasks Vision and the EfficientDet-Lite0 model from Google, under the Apache License 2.0 (`vendor/LICENSE`).

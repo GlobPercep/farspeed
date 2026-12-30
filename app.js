@@ -1,56 +1,70 @@
-import { Tracker, speedOf } from './tracker.js';
+import { Tracker, estimate, summarize } from './tracker.js';
 import { DemoScene } from './demo.js';
 
 const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
+const on = (el, yes) => el.setAttribute('aria-pressed', !!yes);
 const FT = 0.3048;
 const UNITS = {
-  mph: { k: 2.236936, len: 'ft', m: FT }, 'km/h': { k: 3.6, len: 'm', m: 1 },
-  'm/s': { k: 1, len: 'm', m: 1 },
+  mph: { k: 2.236936, len: 'ft', m: FT }, 'km/h': { k: 3.6, len: 'm', m: 1 }, 'm/s': { k: 1, len: 'm', m: 1 },
 };
-// size in metres; max is the top of the speed scale in m/s
-const OBJECTS = {
-  Car: { size: 4.5, dim: 'along', name: 'Real length', max: 45 },
-  Bike: { size: 1.75, dim: 'along', name: 'Real length', max: 18 },
-  Person: { size: 1.72, dim: 'height', name: 'Real height', max: 12 },
-  Ball: { size: 0.22, dim: 'across', name: 'Real width', max: 45 },
-  Other: { size: 2, dim: 'along', name: 'Real length', max: 45 },
+// Typical real size in metres, how much it varies (one standard deviation, as a
+// fraction), which side it describes, and the top of the speed scale in m/s.
+const KINDS = {
+  Car: { size: 4.6, sizeErr: 0.06, dim: 'along', max: 45 },
+  Truck: { size: 6.2, sizeErr: 0.2, dim: 'along', max: 45 },
+  Bus: { size: 11.8, sizeErr: 0.08, dim: 'along', max: 45 },
+  Motorbike: { size: 2.1, sizeErr: 0.06, dim: 'along', max: 45 },
+  Bike: { size: 1.75, sizeErr: 0.04, dim: 'along', max: 18 },
+  Person: { size: 1.7, sizeErr: 0.05, dim: 'height', max: 12 },
+  Dog: { size: 0.9, sizeErr: 0.25, dim: 'along', max: 18 },
+  Horse: { size: 2.4, sizeErr: 0.08, dim: 'along', max: 22 },
+  Ball: { size: 0.22, sizeErr: 0.3, dim: 'across', max: 45 },
+  Plane: { size: 37, sizeErr: 0.25, dim: 'along', max: 280 },
+  Boat: { size: 7, sizeErr: 0.35, dim: 'along', max: 30 },
+  Other: { size: 2, sizeErr: 0.02, dim: 'along', max: 45 },
 };
+const CHOICES = ['Anything', 'Car', 'Bike', 'Person', 'Ball', 'Truck', 'Motorbike', 'Other', 'Timer'];
+const SET_ERR = 0.01; // uncertainty left once someone enters the real size
 
 // ---------- saved state ----------
-const store = {
-  unit: /^en-(US|GB)$/.test(navigator.language) ? 'mph' : 'km/h',
-  object: 'Car', sizes: {}, dist: 30.48, log: [],
-};
+const store = { unit: /^en-(US|GB)$/.test(navigator.language) ? 'mph' : 'km/h', pick: 'Anything', sizes: {}, dist: 30.48, log: [] };
 try { Object.assign(store, JSON.parse(localStorage.getItem('farspeed'))); } catch {}
 if (!UNITS[store.unit]) store.unit = 'mph';
-if (!OBJECTS[store.object]) store.object = 'Car';
+if (!CHOICES.includes(store.pick) || store.pick === 'Timer') store.pick = 'Anything';
 const save = () => { try { localStorage.setItem('farspeed', JSON.stringify(store)); } catch {} };
-const obj = () => ({ ...OBJECTS[store.object], size: store.sizes[store.object] || OBJECTS[store.object].size });
+const spec = (kind) => {
+  const k = KINDS[kind], own = store.sizes[kind];
+  return own ? { ...k, size: own, sizeErr: SET_ERR } : k;
+};
 
 // ---------- readout ----------
-let shown = 0, scale = 45;
-const fmt = (mps) => {
-  const v = mps * UNITS[store.unit].k;
-  return v < 9.95 ? v.toFixed(1) : String(Math.round(v));
+let shown = { mps: 0, err: 0, max: 45 };
+const fmt = (mps) => { const v = mps * UNITS[store.unit].k; return v < 19.95 ? v.toFixed(1) : String(Math.round(v)); };
+const fmtErr = (r) => {
+  if (!r.err) return '';
+  const v = r.err * UNITS[store.unit].k;
+  return `±${r.mps * UNITS[store.unit].k < 19.95 ? Math.max(0.1, v).toFixed(1) : Math.max(1, Math.round(v))}`;
 };
-function show(mps, note, live = false, max = 45) {
-  shown = mps; scale = max;
-  $('#speed').textContent = mps ? fmt(mps) : '0';
-  $('#fill').style.clipPath = `inset(0 ${100 - Math.min(100, (mps / max) * 100)}% 0 0)`;
-  $('#readout').classList.toggle('live', live);
+function show(r, note, live = false) {
+  shown = { max: 45, err: 0, ...r };
+  $('#speed').textContent = shown.mps ? fmt(shown.mps) : '0';
+  $('#err').textContent = shown.mps ? fmtErr(shown) : '';
+  $('#fill').style.clipPath = `inset(0 ${100 - Math.min(100, (shown.mps / shown.max) * 100)}% 0 0)`;
+  $('#panel').classList.toggle('live', live);
   if (note != null) $('#note').textContent = note;
 }
-function addReading(mps, what) {
-  store.log.unshift({ mps, what, at: Date.now() });
+const idle = () => show({ mps: 0 }, 'Best side-on, with all of it in view');
+function addReading(r, what) {
+  store.log.unshift({ mps: r.mps, err: r.err || 0, what, at: Date.now() });
   store.log.length = Math.min(store.log.length, 50);
   save(); renderLog();
 }
 function renderLog() {
-  $('#log').hidden = !store.log.length;
-  $('#list').replaceChildren(...store.log.map((r) => {
-    const li = document.createElement('li'), b = document.createElement('b'),
-      s = document.createElement('span'), t = document.createElement('time');
-    b.textContent = `${fmt(r.mps)} ${store.unit}`; s.textContent = r.what;
+  $('#count').textContent = store.log.length;
+  for (const p of $$('.empty')) p.hidden = !!store.log.length; $('#clear').hidden = !store.log.length;
+  for (const ol of $$('.list')) ol.replaceChildren(...store.log.map((r) => {
+    const li = document.createElement('li'), [b, s, t] = ['b', 'span', 'time'].map((n) => document.createElement(n));
+    b.textContent = `${fmt(r.mps)} ${store.unit}`; s.textContent = `${fmtErr(r)} ${r.what}`.trim();
     t.textContent = new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     li.append(b, s, t); return li;
   }));
@@ -58,52 +72,132 @@ function renderLog() {
 
 // ---------- settings ----------
 const toLen = (m) => { const v = m / UNITS[store.unit].m; return String(+v.toFixed(v < 10 ? 2 : 1)); };
-function renderSettings() {
-  const u = UNITS[store.unit], o = obj();
+function render() {
+  const auto = !KINDS[store.pick], u = UNITS[store.unit];
   $('#unit').textContent = store.unit;
+  $('#what-name').textContent = timing ? 'Timer' : store.pick;
   $('#size-unit').textContent = $('#dist-unit').textContent = u.len;
-  $('#size-name').textContent = o.name;
-  $('#size').value = toLen(o.size); $('#dist').value = toLen(store.dist);
-  for (const b of $$('.chips button')) b.setAttribute('aria-pressed', b.textContent === store.object);
+  $('#auto-note').hidden = !auto || timing; $('#size-row').hidden = auto || timing;
+  if (!auto) {
+    $('#size-name').textContent = { height: 'Real height', across: 'Real width' }[KINDS[store.pick].dim] || 'Real length';
+    $('#size').value = toLen(spec(store.pick).size);
+  }
+  $('#dist').value = toLen(store.dist);
+  for (const b of $$('.chips button')) on(b, b.textContent === (timing ? 'Timer' : store.pick));
 }
-for (const name of Object.keys(OBJECTS)) {
+let timing = false;
+for (const name of CHOICES) {
   const b = document.createElement('button');
   b.textContent = name;
-  b.onclick = () => { store.object = name; save(); renderSettings(); };
+  b.onclick = () => {
+    if (name !== 'Timer') { store.pick = name; save(); }
+    setTiming(name === 'Timer'); render();
+  };
   $('.chips').append(b);
 }
 $('#unit').onclick = () => {
   const k = Object.keys(UNITS);
   store.unit = k[(k.indexOf(store.unit) + 1) % k.length];
-  save(); renderSettings(); renderLog(); show(shown, null, false, scale);
+  save(); render(); renderLog(); show(shown, null, $('#panel').classList.contains('live'));
 };
 const readLen = (input) => { const v = parseFloat(input.value); return v > 0 ? v * UNITS[store.unit].m : null; };
-const setSize = (m) => { if (m) store.sizes[store.object] = m; save(); renderSettings(); };
-const setDist = (m) => { if (m) store.dist = m; save(); renderSettings(); };
+const setSize = (m) => { if (m) store.sizes[store.pick] = m; save(); render(); };
+const setDist = (m) => { if (m) store.dist = m; save(); render(); };
 $('#size').onchange = (e) => setSize(readLen(e.target));
 $('#dist').onchange = (e) => setDist(readLen(e.target));
-for (const b of $$('[data-size]')) b.onclick = () => setSize(obj().size * (b.dataset.size > 0 ? 1.05 : 1 / 1.05));
+for (const b of $$('[data-size]')) b.onclick = () => setSize(spec(store.pick).size * (b.dataset.size > 0 ? 1.03 : 1 / 1.03));
 for (const b of $$('[data-dist]')) b.onclick = () => {
   const m = UNITS[store.unit].m;
   setDist(Math.max(1, Math.round(store.dist / m) + (b.dataset.dist > 0 ? 5 : -5)) * m);
 };
 $('#clear').onclick = () => { store.log = []; save(); renderLog(); };
+$('#what').onclick = () => $('#what-sheet').showModal();
+$('#open-log').onclick = () => $('#log-sheet').showModal();
+for (const d of $$('dialog')) d.onclick = (e) => { if (e.target === d || e.target.closest('[data-close]')) d.close(); };
+
+// ---------- recognition ----------
+let brain = null, brainReady = false, asking = null, askId = 0;
+const eye = document.createElement('canvas'), eg = eye.getContext('2d');
+eye.width = eye.height = 320;
+function loadBrain() {
+  if (brain) return;
+  try {
+    brain = new Worker('recognizer.js', { type: 'module' });
+    brain.onerror = () => { brainReady = false; };
+    brain.onmessage = ({ data }) => {
+      if (data.ready) brainReady = true;
+      else if (data.failed) brainReady = false;
+      else if (asking && data.id === asking.id) { const q = asking; asking = null; learnKind(q, data.found); }
+    };
+  } catch { brain = {}; }
+}
+/** Send a close-up of the tracked object, cut from the full-resolution image. */
+function ask(tr, c, t) {
+  const s = tr.samples.at(-1), k = c[2] / small.width;
+  if (!brainReady || asking || s.edge || t - (tr.askedAt || -1e9) < (tr.votes?.n >= 4 ? 700 : 200)) return;
+  tr.askedAt = t;
+  const side = Math.max(s.w, s.h) * 1.7 * k, x = c[0] + s.vx * k - side / 2, y = c[1] + s.vy * k - side / 2;
+  eg.fillStyle = '#808080'; eg.fillRect(0, 0, 320, 320);
+  eg.drawImage(source, x, y, side, side, 0, 0, 320, 320);
+  const q = (asking = { id: ++askId, tr, w: (s.w * k * 320) / side, h: (s.h * k * 320) / side });
+  createImageBitmap(eye).then((image) => brain.postMessage({ id: q.id, image }, [image]), () => { asking = null; });
+}
+function learnKind({ tr, w, h }, found) {
+  const v = (tr.votes ||= { n: 0, score: {}, wr: [], hr: [] });
+  v.n++;
+  // Keep boxes that agree with what is actually moving.
+  const hits = found.map((f) => {
+    const ix = Math.min(f.x + f.w, 160 + w / 2) - Math.max(f.x, 160 - w / 2);
+    const iy = Math.min(f.y + f.h, 160 + h / 2) - Math.max(f.y, 160 - h / 2);
+    const o = ix > 0 && iy > 0 ? (ix * iy) / (f.w * f.h + w * h - ix * iy) : 0;
+    return { ...f, o };
+  }).filter((f) => f.o > 0.35);
+  // Someone on a bike is a bike, even though the rider is the clearer shape.
+  const ride = hits.find((f) => f.kind === 'Bike' || f.kind === 'Motorbike') ||
+    found.find((f) => (f.kind === 'Bike' || f.kind === 'Motorbike') && f.o === undefined && f.w > 0.5 * w && hits.some((p) => p.kind === 'Person'));
+  const best = ride || hits.sort((a, b) => b.score * b.o - a.score * a.o)[0];
+  if (!best) return;
+  v.score[best.kind] = (v.score[best.kind] || 0) + best.score;
+  if (best.o > 0.35) { v.wr.push(best.w / w); v.hr.push(best.h / h); }
+}
+const mid = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
+
+/** Everything known about a track: what it is, and how to measure it. */
+function read(tr, samples, measure = estimate) {
+  if (samples.length < 5) return null;
+  let kind = store.pick, sure = true;
+  if (!KINDS[kind]) {
+    const top = Object.entries(tr.votes?.score || {}).sort((a, b) => b[1] - a[1])[0];
+    if (top) kind = top[0];
+    else { // Not recognized: judge by shape and say so.
+      const s = tr.good.length ? tr.good : samples, r = mid(s.map((q) => q.w / q.h));
+      kind = r > 1.6 ? 'Car' : r < 0.75 ? 'Person' : 'Bike'; sure = false;
+    }
+  }
+  const m = { ...spec(kind) };
+  if (!sure) m.sizeErr = Math.max(0.25, m.sizeErr);
+  // The recognizer's outline leaves out shadows and reflections. Use it when it clearly disagrees.
+  const flat = Math.abs(samples.at(-1).x - samples[0].x) >= Math.abs(samples.at(-1).y - samples[0].y);
+  const ratios = tr.votes && (m.dim === 'height' || (m.dim === 'along') !== flat ? tr.votes.hr : tr.votes.wr);
+  if (ratios?.length >= 3) { const q = mid(ratios); if (q > 0.5 && q < 0.9) m.scale = q; }
+  const r = measure(samples, { ...m, focal: 0.8 * Math.max(small.width, small.height) * zoom });
+  return r && { ...r, kind, sure, max: m.max };
+}
 
 // ---------- camera ----------
 const view = $('#view'), vg = view.getContext('2d'), video = $('#video');
 const small = document.createElement('canvas'), sg = small.getContext('2d', { willReadFrequently: true });
 let source = null, demo = null, tracker = null, zoom = 1, session = 0, wake = null, startedAt = 0;
+let detail = 400, load = 0, lastT = -1e9;
 
 function layout() {
   const r = $('#stage').getBoundingClientRect();
-  if (!r.width) return;
+  if (!r.width || !r.height) return;
   const d = Math.min(2, devicePixelRatio || 1);
   view.width = Math.round(r.width * d); view.height = Math.round(r.height * d);
-  const k = 240 / Math.max(r.width, r.height);
-  const w = Math.max(60, Math.round(r.width * k)), h = Math.max(60, Math.round(r.height * k));
-  if (!tracker || w !== small.width || h !== small.height) {
-    small.width = w; small.height = h; tracker = new Tracker(w, h);
-  }
+  const k = detail / Math.max(r.width, r.height);
+  const w = Math.max(100, Math.round(r.width * k)), h = Math.max(100, Math.round(r.height * k));
+  if (!tracker || w !== small.width || h !== small.height) { small.width = w; small.height = h; tracker = new Tracker(w, h); }
 }
 new ResizeObserver(layout).observe($('#stage'));
 
@@ -117,6 +211,8 @@ function crop(sw, sh) {
 }
 
 function frame(t) {
+  if (t - lastT < 24) return; // 30 measurements a second is plenty, and saves battery
+  lastT = t;
   if (demo) demo.draw(t);
   const sw = demo ? demo.width : video.videoWidth, sh = demo ? demo.height : video.videoHeight;
   if (!sw || !tracker || !view.width) return;
@@ -124,51 +220,66 @@ function frame(t) {
   vg.drawImage(source, ...c, 0, 0, view.width, view.height);
   sg.imageSmoothingQuality = 'high';
   sg.drawImage(source, ...c, 0, 0, W, H);
-  const r = tracker.process(sg.getImageData(0, 0, W, H).data, t);
+  const px = sg.getImageData(0, 0, W, H).data, t0 = performance.now();
+  const out = tracker.process(px, t);
+  load += 0.05 * (performance.now() - t0 - load);
 
-  for (const tr of r.finished) finish(tr);
-  const o = obj(), tgt = r.target;
-  const live = tgt && speedOf(tgt.live || [], o.dim, o.size);
-  const word = store.object === 'Other' ? 'Object' : store.object;
-  if (live) {
-    show(live.mps, demo && demo.speed ? `Demo car is really doing ${fmt(demo.speed)} ${store.unit}` : `${word} moving ${live.dir > 0 ? 'right' : 'left'}`, true, o.max);
-    bracket(tgt.samples.at(-1), view.width / W);
-    status(live.px < 9 ? 'Too small, zoom in' : 'Tracking');
+  for (const tr of out.finished) finish(tr);
+  const tgt = out.target;
+  if (tgt) { tgt.seen = true; ask(tgt, c, t); }
+  const r = tgt && read(tgt, tgt.live || []);
+  if (r && r.err < r.mps * 0.4) {
+    show(r, demo?.speed ? `Demo car is really doing ${fmt(demo.speed)} ${store.unit}`
+      : r.px < 14 ? 'Zoom in for a more precise reading'
+      : r.angled ? 'At an angle, so really faster' : `${name(r)} moving ${r.dir > 0 ? 'right' : 'left'}`, true);
+    mark(tgt, view.width / W);
+    status(r.sure ? r.kind : 'Identifying');
   } else {
-    $('#readout').classList.remove('live');
-    status(!r.steady ? 'Hold still' : t - startedAt < 6000 ? 'Hold still while something crosses' : 'Watching for movement');
+    $('#panel').classList.remove('live');
+    status(!out.steady && t - startedAt > 500 ? 'Hold still' : tgt ? 'Locking on' : 'Watching');
   }
+  // On slower devices, trade some detail for smoothness, but never mid-measurement.
+  if (load > 20 && detail > 260 && !tracker.tracks.some((q) => q.confirmed) && t - startedAt > 2500) { detail -= 70; load = 0; layout(); }
 }
+const name = (r) => (r.kind === 'Other' ? 'Object' : r.sure ? r.kind : `Unrecognized, sized like a ${r.kind.toLowerCase()},`);
 function finish(tr) {
-  const o = obj(), s = speedOf(tr.good, o.dim, o.size);
-  if (!s || tr.good.length < 6 || s.px < 4) return;
-  show(s.mps, `Last ${store.object === 'Other' ? 'object' : store.object.toLowerCase()}, average speed`, false, o.max);
-  addReading(s.mps, demo ? `${store.object} (demo)` : store.object);
+  if (!tr.seen || tr.good.length < 8) return;
+  const r = read(tr, tr.good, summarize);
+  if (!r || r.px < 8 || r.err > r.mps * 0.4 || r.lengths < 0.5) return;
+  // Not recognized: save it with a question mark, but only if it clearly went somewhere.
+  if (!r.sure && r.lengths < 1.5) return;
+  const label = r.sure ? r.kind : `${r.kind}?`;
+  show(r, r.angled ? `Last: ${label}, at an angle so really faster` : `Last: ${label}, typical speed`);
+  addReading(r, demo ? `${label}, demo` : label);
 }
 const status = (text) => { if ($('#status').textContent !== text) $('#status').textContent = text; };
 
-function bracket(s, k) {
-  const p = 8 * (view.width / view.clientWidth), x = (s.vx - s.w / 2) * k - p, y = (s.vy - s.h / 2) * k - p;
-  const w = s.w * k + 2 * p, h = s.h * k + 2 * p, c = Math.min(w, h) * 0.32;
+function mark(tr, k) {
+  const s = tr.samples.at(-1), u = view.width / view.clientWidth, p = 9 * u;
+  // Trail: where it has been, drawn at its past positions in the scene.
+  vg.fillStyle = '#e2ff3b';
+  tr.samples.slice(-45).forEach((q, i, a) => {
+    if (i % 3) return;
+    const x = (q.x - s.x + s.vx) * k, y = (q.y - s.y + s.vy + s.h / 2) * k + p * 1.6, z = (1 + (3 * i) / a.length) * u;
+    vg.fillRect(x - z / 2, y, z, z * 2.4);
+  });
+  const x = (s.vx - s.w / 2) * k - p, y = (s.vy - s.h / 2) * k - p, w = s.w * k + 2 * p, h = s.h * k + 2 * p, c = Math.min(w, h) * 0.3;
   vg.beginPath();
   for (const [cx, cy, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x + w, y + h, -1, -1], [x, y + h, 1, -1]]) {
     vg.moveTo(cx + dx * c, cy); vg.lineTo(cx, cy); vg.lineTo(cx, cy + dy * c);
   }
-  vg.strokeStyle = '#0c1424'; vg.lineWidth = p * 0.9; vg.stroke();
-  vg.strokeStyle = '#e2ff3b'; vg.lineWidth = p * 0.5; vg.stroke();
+  vg.strokeStyle = '#0c1424'; vg.lineWidth = 7 * u; vg.stroke();
+  vg.strokeStyle = '#e2ff3b'; vg.lineWidth = 3.5 * u; vg.stroke();
 }
 
 function loop(id) {
   const useVideo = !demo && 'requestVideoFrameCallback' in video;
-  let lastMedia = -1;
+  let seen = -1;
   const step = (now, meta) => {
     if (id !== session) return;
-    // Without per-frame callbacks, skip repeats of the same video frame.
-    if (demo || useVideo || video.currentTime !== lastMedia) {
-      lastMedia = video.currentTime;
-      frame(meta?.captureTime ?? now);
-    }
     next();
+    // Without per-frame callbacks, skip repeats of the same video frame.
+    if (demo || useVideo || video.currentTime !== seen) { seen = video.currentTime; frame(meta?.captureTime ?? now); }
   };
   const next = () => (useVideo ? video.requestVideoFrameCallback(step) : requestAnimationFrame(step));
   next();
@@ -177,19 +288,17 @@ function loop(id) {
 async function begin(asDemo) {
   const id = ++session;
   $('#error').hidden = true;
-  if (asDemo) {
-    demo = new DemoScene(); source = demo.canvas;
-    store.object = 'Car'; delete store.sizes.Car; renderSettings();
-  } else {
-    if (!navigator.mediaDevices?.getUserMedia) return fail('This browser can’t open the camera. Open FarSpeed in Safari or Chrome over https.');
+  loadBrain();
+  if (asDemo) { demo = new DemoScene(); source = demo.canvas; } else {
+    if (!navigator.mediaDevices?.getUserMedia) return fail('This browser can’t open the camera. Open FarSpeed in Safari or Chrome.');
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-        facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, min: 15 } } });
+        facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, min: 10 } } });
     } catch (e) {
       return fail(e.name === 'NotAllowedError'
         ? 'Camera access is off. Allow the camera for FarSpeed in your device settings, then try again.'
-        : e.name === 'NotFoundError' ? 'No camera found on this device. You can still use Timer.'
+        : e.name === 'NotFoundError' ? 'No camera found on this device.'
         : 'The camera didn’t open. Close other apps using it, then try again.');
     }
     if (id !== session) return stream.getTracks().forEach((t) => t.stop());
@@ -198,30 +307,33 @@ async function begin(asDemo) {
     try { await video.play(); } catch {}
     if (id !== session) return;
   }
-  startedAt = performance.now();
-  layout(); tracker.reset(); show(0, 'Waiting for movement');
-  $('#intro').hidden = true; $('#camtools').hidden = $('#status').hidden = false;
+  document.body.classList.add('running');
+  $('#go-label').textContent = 'Stop';
+  $('#intro').hidden = true; view.hidden = $('#zoom').hidden = $('#status').hidden = false;
+  startedAt = performance.now(); lastT = -1e9; asking = null;
+  layout(); tracker.reset(); show({ mps: 0 }, 'Hold still while something crosses');
   navigator.wakeLock?.request('screen').then((w) => { if (id === session) wake = w; else w.release(); }).catch(() => {});
   loop(id);
 }
 function fail(text) { $('#error').textContent = text; $('#error').hidden = false; }
+const running = () => document.body.classList.contains('running');
 function stop() {
   session++;
   if (tracker) { for (const t of tracker.tracks) if (t.confirmed) finish(t); tracker.reset(); }
   video.srcObject?.getTracks().forEach((t) => t.stop());
   video.srcObject = null; demo = null;
   wake?.release().catch(() => {}); wake = null;
-  $('#readout').classList.remove('live');
-  if ($('#note').textContent === 'Waiting for movement') show(0, 'No reading yet');
-  $('#intro').hidden = false; $('#camtools').hidden = $('#status').hidden = true;
+  document.body.classList.remove('running'); $('#panel').classList.remove('live');
+  $('#go-label').textContent = 'Start';
+  if ($('#note').textContent.startsWith('Hold still')) idle();
+  $('#intro').hidden = false; view.hidden = $('#zoom').hidden = $('#status').hidden = true;
 }
-$('#start').onclick = () => begin(false);
-$('#demo').onclick = () => begin(true);
-$('#stop').onclick = stop;
-document.addEventListener('visibilitychange', () => { if (document.hidden && !$('#camtools').hidden) stop(); });
+$('#go').onclick = () => { if (timing) { setTiming(false); render(); } else if (running()) stop(); else begin(false); };
+$('#demo').onclick = () => { store.pick = 'Car'; delete store.sizes.Car; render(); begin(true); };
+document.addEventListener('visibilitychange', () => { if (document.hidden && running()) stop(); });
 for (const b of $$('[data-zoom]')) b.onclick = () => {
   zoom = +b.dataset.zoom; tracker?.reset();
-  for (const x of $$('[data-zoom]')) x.setAttribute('aria-pressed', x === b);
+  for (const x of $$('[data-zoom]')) on(x, x === b);
 };
 view.onclick = (e) => {
   const r = view.getBoundingClientRect();
@@ -234,43 +346,45 @@ const tap = $('#tap');
 function press(at) {
   if (!t0) {
     t0 = at; tap.classList.add('running'); $('#tap-label').textContent = 'Tap at second landmark';
-    show(0, 'Timing');
+    show({ mps: 0 }, 'Timing');
     const tick = () => { if (t0) { $('#tap-time').textContent = `${(Math.max(0, performance.now() - t0) / 1000).toFixed(2)} s`; requestAnimationFrame(tick); } };
     tick();
   } else {
     const s = (at - t0) / 1000;
     if (s < 0.15) return; // accidental double tap
     resetTimer(); $('#tap-time').textContent = `${s.toFixed(2)} s`;
-    const mps = store.dist / s;
-    show(mps, `${toLen(store.dist)} ${UNITS[store.unit].len} in ${s.toFixed(2)} s`);
-    addReading(mps, 'Timer');
+    const mps = store.dist / s, r = { mps, err: mps * (0.07 / s) }; // two taps, about 0.05 s each
+    show(r, `${toLen(store.dist)} ${UNITS[store.unit].len} in ${s.toFixed(2)} s`);
+    addReading(r, 'Timer');
   }
 }
 function resetTimer() { t0 = 0; tap.classList.remove('running'); $('#tap-label').textContent = 'Tap at first landmark'; $('#tap-time').textContent = '0.00 s'; }
 tap.onpointerdown = (e) => { document.activeElement?.blur(); press(e.timeStamp); };
 tap.onkeydown = (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); press(e.timeStamp); } };
-
-function mode(timer) {
-  if (timer && !$('#camtools').hidden) stop();
-  if (timer === $('#stage').hidden) return;
-  resetTimer(); show(0, 'No reading yet');
-  $('#stage').hidden = timer; $('#timer').hidden = !timer;
-  document.body.classList.toggle('timing', timer);
-  $('#mode-camera').setAttribute('aria-pressed', !timer); $('#mode-timer').setAttribute('aria-pressed', timer);
+function setTiming(yes) {
+  if (yes === timing) return;
+  if (running()) stop();
+  timing = yes; resetTimer(); idle();
+  if (yes) $('#note').textContent = 'Longer distances give better readings';
+  document.body.classList.toggle('timing', yes);
+  $('#timer').hidden = !yes; $('#intro').hidden = yes;
+  $('#go-label').textContent = yes ? 'Camera' : 'Start';
 }
-$('#mode-camera').onclick = () => mode(false);
-$('#mode-timer').onclick = () => mode(true);
 
 // ---------- install ----------
 let prompt = null;
 const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-$('#install').hidden = !!installed;
+$('#install').hidden = matchMedia('(display-mode: standalone)').matches || !!navigator.standalone;
 $(`[data-os=${ios ? 'other' : 'ios'}]`).hidden = true;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); prompt = e; });
 addEventListener('appinstalled', () => { $('#install').hidden = true; });
-$('#install').onclick = () => { if (prompt) { prompt.prompt(); prompt = null; } else $('#sheet').showModal(); };
-$('#sheet-close').onclick = () => $('#sheet').close();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+$('#install').onclick = () => { if (prompt) { prompt.prompt(); prompt = null; } else $('#install-sheet').showModal(); };
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  // Switch to a new version straight away, unless a measurement is under way.
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !running() && !t0) location.reload(); });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 
-renderSettings(); renderLog(); layout();
+render(); renderLog(); idle(); layout();
+setTimeout(loadBrain, 1500); // get recognition ready, and saved for offline use

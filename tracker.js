@@ -2,7 +2,7 @@
 // Finds moving objects in small RGBA frames, cancels out camera shake and
 // panning, and reports each object's velocity and size in frame pixels.
 
-const SEARCH = 16;          // largest camera shift handled between frames, px
+const SEARCH = 24;          // largest camera shift handled between frames, px
 const LOST_FRAMES = 8;      // frames an object may vanish before its track ends
 const FIT_WINDOW = 500;     // ms of history used for the live speed
 
@@ -26,31 +26,90 @@ const median = (a) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-/** Keep only samples where the whole object was seen (typical width and height). */
-export function consistent(samples) {
-  if (samples.length < 4) return samples;
-  const w = median(samples.map((s) => s.w)), h = median(samples.map((s) => s.h));
-  const ok = (v, m) => Math.abs(v - m) <= Math.max(1.5, 0.25 * m);
-  return samples.filter((s) => ok(s.w, w) && ok(s.h, h));
+/** Weighted line fit that ignores outliers. Returns slope per ms and its standard error. */
+export function robustLine(t, v) {
+  const n = t.length;
+  let w = new Array(n).fill(1), slope = 0, icpt = 0, se = Infinity;
+  for (let pass = 0; pass < 5; pass++) {
+    let sw = 0, mt = 0, mv = 0, tt = 0, tv = 0;
+    for (let i = 0; i < n; i++) { sw += w[i]; mt += w[i] * t[i]; mv += w[i] * v[i]; }
+    mt /= sw; mv /= sw;
+    for (let i = 0; i < n; i++) { const d = t[i] - mt; tt += w[i] * d * d; tv += w[i] * d * (v[i] - mv); }
+    if (!tt) break;
+    slope = tv / tt; icpt = mv - slope * mt;
+    const r = v.map((q, i) => Math.abs(q - icpt - slope * t[i]));
+    const sd = Math.max(1.4826 * median(r), 1e-9);
+    // Neighbouring frames share errors, so the plain formula is too optimistic: double it.
+    se = 2 * sd / Math.sqrt(tt);
+    w = r.map((q) => { const u = q / (4.7 * sd); return u < 1 ? (1 - u * u) ** 2 : 1e-6; });
+  }
+  return { slope, icpt, se };
 }
 
 /**
- * Turn tracked samples into metres per second.
- * dim says which side of the object the real size describes:
- *   'along'  = its length in the direction of travel (car, bike)
- *   'height' = its height (person)
- *   'across' = its thickness across the travel direction (ball: ignores blur)
+ * Turn tracked samples into metres per second, with an error estimate.
+ *   dim      which side the real size describes: 'along' the travel direction
+ *            (car, bike), 'height' (person) or 'across' it (ball: ignores blur)
+ *   size     real size in metres; sizeErr: how uncertain that is, as a fraction
+ *   scale    correction to the measured pixel size, from the recogniser
+ *   focal    focal length in frame pixels, to notice travel towards the camera
  */
-export function speedOf(samples, dim, sizeM) {
-  samples = consistent(samples);
-  const v = fitVelocity(samples);
+export function estimate(samples, { dim, size, sizeErr = 0, scale = 1, focal = 0 }) {
+  if (samples.length < 5) return null;
+  const a = samples[0], b = samples[samples.length - 1];
+  const horizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+  const useH = dim === 'height' || (dim === 'along') !== horizontal;
+  const near = (v, m, tol) => Math.abs(v - m) <= Math.max(1.5, tol * m);
+  const mw = median(samples.map((s) => s.w)), mh = median(samples.map((s) => s.h));
+  // Drop frames where part of the object was hidden or merged with something else.
+  // The side we don't measure may vary more: a walker's legs open and close.
+  const ok = samples.filter((s) => near(s.w, mw, useH ? 0.7 : 0.2) && near(s.h, mh, useH ? 0.2 : 0.4));
+  const n = ok.length;
+  if (n < 5 || ok[n - 1].t - ok[0].t < 100) return null;
+
+  const t = ok.map((s) => s.t - ok[0].t), span = t[n - 1];
+  // Partly covered edge pixels make the box about a pixel too big.
+  const len = ok.map((s) => (useH ? s.h : s.w) - 1);
+  const mid = median(len), grow = robustLine(t, len);
+  const growing = n >= 10 && Math.abs(grow.slope) * span > Math.max(1, 0.03 * mid) && Math.abs(grow.slope) > 3 * grow.se;
+  const lenAt = (q) => (growing ? Math.max(mid * 0.4, grow.icpt + grow.slope * q) : mid);
+
+  // Count travel in body lengths, using the size it appeared at each moment.
+  const dx = robustLine(t, ok.map((s) => s.x)).slope, dy = robustLine(t, ok.map((s) => s.y)).slope;
+  const v = Math.hypot(dx, dy);
   if (!v) return null;
-  const horizontal = Math.abs(v.vx) >= Math.abs(v.vy);
-  const pick = (s) =>
-    dim === 'height' ? s.h : (dim === 'along') === horizontal ? s.w : s.h;
-  // Partly covered edge pixels make the box about half a pixel too big.
-  const px = median(samples.map(pick)) - 0.5;
-  return { mps: (Math.hypot(v.vx, v.vy) / px) * sizeM, px, dir: Math.sign(v.vx) };
+  const travel = [0];
+  for (let i = 1; i < n; i++) {
+    const d = ((ok[i].x - ok[i - 1].x) * dx + (ok[i].y - ok[i - 1].y) * dy) / v;
+    travel.push(travel[i - 1] + d / lenAt((t[i] + t[i - 1]) / 2));
+  }
+  const fit = robustLine(t, travel), rate = Math.max(0, fit.slope * 1000);
+  const mps = (rate * size) / scale;
+  const spread = 1.4826 * median(len.map((q, i) => Math.abs(q - lenAt(t[i]))));
+  const lenErr = (spread / Math.sqrt(n) + 0.5) / mid;
+  const rel = Math.hypot(rate ? fit.se * 1000 / rate : 1, lenErr, sizeErr);
+  const depth = growing ? (focal * size * Math.abs(grow.slope) * 1000) / (mid * mid) : 0;
+  return { mps, err: mps * rel, px: mid, lengths: Math.abs(travel[n - 1]), dir: Math.sign(dx), angled: depth > 0.6 * mps };
+}
+
+/**
+ * Speed of a finished track. Long tracks are measured in short overlapping
+ * pieces, so an object that turns or slows still gets its typical speed.
+ */
+export function summarize(samples, spec) {
+  const whole = estimate(samples, spec);
+  if (!whole || samples[samples.length - 1].t - samples[0].t < 2500) return whole;
+  const parts = [];
+  for (let from = samples[0].t; from + 1500 <= samples[samples.length - 1].t; from += 500) {
+    const e = estimate(samples.filter((s) => s.t >= from && s.t < from + 1500), spec);
+    if (e && e.err < 0.3 * e.mps) parts.push(e);
+  }
+  if (parts.length < 3) return whole;
+  const mps = median(parts.map((p) => p.mps));
+  const spread = 1.4826 * median(parts.map((p) => Math.abs(p.mps - mps)));
+  // Overlapping pieces share data, hence a third of the count.
+  const err = Math.hypot(spread / Math.sqrt(parts.length / 3), median(parts.map((p) => p.err)));
+  return { ...whole, mps, err, lengths: Math.max(whole.lengths, ...parts.map((p) => p.lengths)) };
 }
 
 export class Tracker {
@@ -125,7 +184,7 @@ export class Tracker {
   cost(ox, oy, step) {
     const { w, h } = this, { cur, bg } = this.ch[0];
     let sum = 0, k = 0;
-    const m = SEARCH + 2;
+    const m = SEARCH + 3;
     for (let y = m; y < h - m; y += step) {
       const a = y * w, b = (y + oy) * w + ox;
       for (let x = m + (y % step); x < w - m; x += step) {
@@ -137,30 +196,30 @@ export class Tracker {
   }
 
   register() {
-    let bx = 0, by = 0, best = this.cost(0, 0, 4);
+    let bx = 0, by = 0, best = this.cost(0, 0, 7);
     const still = best;
-    for (let oy = -SEARCH; oy <= SEARCH; oy += 2)
-      for (let ox = -SEARCH; ox <= SEARCH; ox += 2) {
-        const c = this.cost(ox, oy, 5) + 0.02 * Math.hypot(ox, oy);
+    for (let oy = -SEARCH; oy <= SEARCH; oy += 3)
+      for (let ox = -SEARCH; ox <= SEARCH; ox += 3) {
+        const c = this.cost(ox, oy, 7) + 0.02 * Math.hypot(ox, oy);
         if (c < best) { best = c; bx = ox; by = oy; }
       }
     // A flat scene gives no reliable shift: only believe a clear improvement.
     if (best > still - 0.15) { bx = by = 0; }
     let fx = bx, fy = by, fine = Infinity;
-    for (let oy = by - 1; oy <= by + 1; oy++)
-      for (let ox = bx - 1; ox <= bx + 1; ox++) {
-        const c = this.cost(ox, oy, 3) + (ox || oy ? 0.1 : 0);
+    for (let oy = by - 2; oy <= by + 2; oy++)
+      for (let ox = bx - 2; ox <= bx + 2; ox++) {
+        const c = this.cost(ox, oy, 4) + (ox || oy ? 0.1 : 0);
         if (c < fine) { fine = c; fx = ox; fy = oy; }
       }
-    const c0 = this.cost(fx, fy, 3);
+    const c0 = this.cost(fx, fy, 4);
     const sub = (a, b) => {
       const d = a + b - 2 * c0;
       return d > 0.4 ? Math.max(-0.5, Math.min(0.5, (a - b) / (2 * d))) : 0;
     };
     return {
       x: fx, y: fy, cost: c0,
-      sx: sub(this.cost(fx - 1, fy, 3), this.cost(fx + 1, fy, 3)),
-      sy: sub(this.cost(fx, fy - 1, 3), this.cost(fx, fy + 1, 3)),
+      sx: sub(this.cost(fx - 1, fy, 4), this.cost(fx + 1, fy, 4)),
+      sy: sub(this.cost(fx, fy - 1, 4), this.cost(fx, fy + 1, 4)),
     };
   }
 
@@ -207,7 +266,7 @@ export class Tracker {
   }
 
   blobs() {
-    const { w, h, clean, fat, stack } = this, R = 2, out = [];
+    const { w, h, clean, fat, stack } = this, R = 3, out = [];
     fat.fill(0);
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++)
@@ -231,7 +290,7 @@ export class Tracker {
         if (y < h - 1 && fat[i + w]) { fat[i + w] = 0; stack[top++] = i + w; }
       }
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-      if (area < 8 || bw * bh > w * h * 0.7) continue;
+      if (area < 12 || bw * bh > w * h * 0.7) continue;
       out.push({ area, w: bw, h: bh, vx: (x0 + x1 + 1) / 2, vy: (y0 + y1 + 1) / 2,
         edge: x0 <= 2 || y0 <= 2 || x1 >= w - 3 || y1 >= h - 3 });
     }
@@ -276,9 +335,9 @@ export class Tracker {
     if (!s.edge) tr.good.push(s);
     if (tr.samples.length > 600) tr.samples.shift();
     if (tr.good.length > 600) tr.good.shift();
-    const live = tr.good.filter((g) => t - g.t < FIT_WINDOW);
-    tr.live = live;
-    tr.vel = fitVelocity(live) || fitVelocity(tr.samples.slice(-6)) || tr.vel;
+    tr.live = tr.good.filter((g) => t - g.t < FIT_WINDOW);
+    const live = tr.confirmed ? tr.live : tr.good.filter((g) => t - g.t < 2 * FIT_WINDOW);
+    tr.vel = fitVelocity(tr.live) || fitVelocity(tr.samples.slice(-6)) || tr.vel;
     if (tr.confirmed || live.length < 5) return;
     // Real travel is roughly straight. Waving leaves and flicker are not.
     const a = live[0], b = live[live.length - 1], net = Math.hypot(b.x - a.x, b.y - a.y);
@@ -299,7 +358,15 @@ export class Tracker {
 
   // Blend this frame into the background. Things that stop moving fade into it.
   learn() {
-    const { still, clean } = this, n = this.w * this.h, [Y, C] = this.ch;
+    const { still, clean, w, h } = this, n = w * h, [Y, C] = this.ch;
+    // A slow object must not fade into the background while it is still moving.
+    for (const tr of this.tracks) {
+      if (!tr.confirmed || tr.missed || !tr.vel || Math.hypot(tr.vel.vx, tr.vel.vy) < 4) continue;
+      const s = tr.samples[tr.samples.length - 1];
+      const x0 = Math.max(0, Math.floor(s.vx - s.w / 2)), x1 = Math.min(w, Math.ceil(s.vx + s.w / 2));
+      for (let y = Math.max(0, Math.floor(s.vy - s.h / 2)); y < Math.min(h, s.vy + s.h / 2); y++)
+        still.fill(0, y * w + x0, y * w + x1);
+    }
     for (let i = 0; i < n; i++) {
       if (!clean[i]) {
         still[i] = 0;

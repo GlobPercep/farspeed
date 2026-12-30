@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FarSpeed</title>
 <meta name="description" content="Point your camera and see how fast it's going.">
-<meta name="theme-color" content="#e2ff3b">
+<meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -19,75 +19,86 @@
 <body>
 <header>
   <h1>Far<b>Speed</b></h1>
-  <div class="modes" role="group" aria-label="Mode">
-    <button id="mode-camera" aria-pressed="true">Camera</button>
-    <button id="mode-timer" aria-pressed="false">Timer</button>
-  </div>
-  <button id="install" class="pill">Install</button>
+  <button id="install">Install</button>
 </header>
 
 <main>
   <section id="stage" aria-label="Camera view">
-    <canvas id="view"></canvas>
+    <div id="intro">
+      <svg viewBox="0 0 320 120" aria-hidden="true">
+        <path class="ruler" d="M0 104H320" />
+        <g class="runner">
+          <path class="trail" d="M-86 60H-34M-70 72H-34M-60 48H-34" />
+          <rect x="-26" y="46" width="52" height="28" rx="14" />
+          <path class="lock" d="M-40 46V32H-26M26 32H40V46M40 74V88H26M-26 88H-40V74" />
+        </g>
+      </svg>
+      <h2>Hold still while it crosses in front of you.</h2>
+      <p id="error" role="alert" hidden></p>
+      <button id="demo" class="link">Try the demo</button>
+    </div>
+    <canvas id="view" hidden></canvas>
     <video id="video" playsinline muted autoplay aria-hidden="true"></video>
     <p id="status" role="status" hidden></p>
-    <div id="intro">
-      <h2>Point. Hold still.<br>See the speed.</h2>
-      <button id="start" class="primary">Start camera</button>
-      <button id="demo" class="link">Try the demo</button>
-      <p id="error" role="alert" hidden></p>
+    <div id="zoom" role="group" aria-label="Zoom" hidden>
+      <button data-zoom="1" aria-pressed="true">1×</button>
+      <button data-zoom="2" aria-pressed="false">2×</button>
+      <button data-zoom="4" aria-pressed="false">4×</button>
+      <button data-zoom="8" aria-pressed="false">8×</button>
     </div>
-    <div id="camtools" hidden>
-      <div class="zoom" role="group" aria-label="Zoom">
-        <button data-zoom="1" aria-pressed="true">1×</button>
-        <button data-zoom="2" aria-pressed="false">2×</button>
-        <button data-zoom="4" aria-pressed="false">4×</button>
-        <button data-zoom="8" aria-pressed="false">8×</button>
+    <div id="timer" hidden>
+      <p>Tap as it passes one landmark, then again at the next.</p>
+      <div class="stepper">
+        <span>Distance apart</span>
+        <button data-dist="-1" aria-label="Shorter">−</button>
+        <label><input id="dist" type="number" inputmode="decimal" min="0" step="any" aria-label="Distance between landmarks"><i id="dist-unit"></i></label>
+        <button data-dist="1" aria-label="Longer">+</button>
       </div>
-      <button id="stop">Stop</button>
+      <button id="tap"><strong id="tap-label">Tap at first landmark</strong><span id="tap-time">0.00 s</span></button>
     </div>
-  </section>
-
-  <section id="timer" aria-label="Timer" hidden>
-    <p>Pick two landmarks. Tap as it passes each one.</p>
-    <div class="stepper">
-      <span>Distance between them</span>
-      <button data-dist="-1" aria-label="Shorter">−</button>
-      <label><input id="dist" type="number" inputmode="decimal" min="0" step="any" aria-label="Distance between landmarks"><i id="dist-unit"></i></label>
-      <button data-dist="1" aria-label="Longer">+</button>
-    </div>
-    <button id="tap"><strong id="tap-label">Tap at first landmark</strong><span id="tap-time">0.00 s</span></button>
   </section>
 
   <section id="panel">
     <div id="readout">
-      <div class="line">
-        <output id="speed">0</output>
+      <output id="speed">0</output>
+      <div class="side">
+        <span id="err"></span>
         <button id="unit" aria-label="Change units">mph</button>
       </div>
-      <div class="tape" aria-hidden="true"><i id="fill"></i></div>
-      <p id="note">No reading yet</p>
     </div>
-
-    <div id="objects">
-      <h2>What are you tracking?</h2>
-      <div class="chips" role="group" aria-label="Object type"></div>
-      <div class="stepper">
-        <span id="size-name">Real length</span>
-        <button data-size="-1" aria-label="Smaller">−</button>
-        <label><input id="size" type="number" inputmode="decimal" min="0" step="any" aria-labelledby="size-name"><i id="size-unit"></i></label>
-        <button data-size="1" aria-label="Larger">+</button>
-      </div>
+    <div class="tape" aria-hidden="true"><i id="fill"></i></div>
+    <p id="note"></p>
+    <div id="controls">
+      <button id="what" aria-haspopup="dialog"><small>Measuring</small><span id="what-name">Anything</span></button>
+      <button id="go"><i></i><span id="go-label">Start</span></button>
+      <button id="open-log" aria-haspopup="dialog"><small>Saved</small><span id="count">0</span></button>
     </div>
-
-    <div id="log" hidden>
-      <h2>Readings <button id="clear" class="link">Clear</button></h2>
-      <ol id="list"></ol>
-    </div>
+    <div id="inline-log"><p class="empty">Finished readings appear here.</p><ol class="list"></ol></div>
   </section>
 </main>
 
-<dialog id="sheet" aria-labelledby="sheet-title">
+<dialog id="what-sheet" aria-labelledby="what-title">
+  <h2 id="what-title">What are you measuring?</h2>
+  <div class="chips" role="group" aria-labelledby="what-title"></div>
+  <p id="auto-note">FarSpeed recognizes the object and uses its typical size.</p>
+  <div id="size-row" class="stepper">
+    <span id="size-name">Real length</span>
+    <button data-size="-1" aria-label="Smaller">−</button>
+    <label><input id="size" type="number" inputmode="decimal" min="0" step="any" aria-labelledby="size-name"><i id="size-unit"></i></label>
+    <button data-size="1" aria-label="Larger">+</button>
+  </div>
+  <button class="primary" data-close>Done</button>
+</dialog>
+
+<dialog id="log-sheet" aria-labelledby="log-title">
+  <h2 id="log-title">Saved readings</h2>
+  <p class="empty">Finished readings appear here.</p>
+  <ol class="list"></ol>
+  <button class="primary" data-close>Done</button>
+  <button id="clear" class="link">Clear all</button>
+</dialog>
+
+<dialog id="install-sheet" aria-labelledby="sheet-title">
   <h2 id="sheet-title">Put FarSpeed on your device</h2>
   <div data-os="ios">
     <p>On iPhone or iPad, open this page in Safari, then:</p>
@@ -101,8 +112,7 @@
   <div data-os="other">
     <p>Open your browser menu and choose <b>Install app</b> or <b>Add to Home screen</b>.</p>
   </div>
-  <p>It opens full screen and works without a connection.</p>
-  <button id="sheet-close" class="primary">Got it</button>
+  <button class="primary" data-close>Done</button>
 </dialog>
 <script type="module" src="app.js"></script>
 </body>

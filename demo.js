@@ -1,5 +1,5 @@
 // A synthetic street with cars at known speeds, used as a stand-in camera.
-const PX_PER_M = 26, CAR_M = 4.5;
+const PX_PER_M = 26, CAR_M = 4.6;
 const COLORS = ['#ff4b2b', '#ffffff', '#ffd21f', '#1b2a6b'];
 
 export class DemoScene {
